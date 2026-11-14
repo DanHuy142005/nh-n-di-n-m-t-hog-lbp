@@ -1,0 +1,7 @@
+Diagnostic reference photos downloaded 2026-11-14 from the public Dlib examples:
+https://github.com/davisking/dlib/tree/master/examples/faces
+Each JPEG uses the corresponding filename at:
+https://raw.githubusercontent.com/davisking/dlib/master/examples/faces/<filename>
+contact.jpg is a local contact sheet. profile_detections.json records a
+diagnostic run; these mostly frontal photos supplied no verified profile
+positives. They are not an annotated profile accuracy test or training dataset.

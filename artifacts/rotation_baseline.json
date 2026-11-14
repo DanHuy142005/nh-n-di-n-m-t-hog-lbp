@@ -1,0 +1,130 @@
+[
+  {
+    "file": "Dataset/withoutmask/without_mask_100_count_1.jpg",
+    "angle": 0,
+    "ms": 251.02,
+    "faces": [
+      {
+        "box": [
+          41,
+          98,
+          286,
+          343
+        ],
+        "source": "LBP",
+        "mask": "No mask"
+      }
+    ]
+  },
+  {
+    "file": "Dataset/withoutmask/without_mask_100_count_1.jpg",
+    "angle": 15,
+    "ms": 88.73,
+    "faces": [
+      {
+        "box": [
+          85,
+          124,
+          339,
+          378
+        ],
+        "source": "LBP",
+        "mask": "No mask"
+      }
+    ]
+  },
+  {
+    "file": "Dataset/withoutmask/without_mask_100_count_1.jpg",
+    "angle": -15,
+    "ms": 81.13,
+    "faces": [
+      {
+        "box": [
+          96,
+          132,
+          342,
+          378
+        ],
+        "source": "LBP",
+        "mask": "No mask"
+      }
+    ]
+  },
+  {
+    "file": "Dataset/withoutmask/without_mask_100_count_1.jpg",
+    "angle": 30,
+    "ms": 112.9,
+    "faces": []
+  },
+  {
+    "file": "Dataset/withoutmask/without_mask_100_count_1.jpg",
+    "angle": -30,
+    "ms": 96.27,
+    "faces": []
+  },
+  {
+    "file": "Dataset/withoutmask/without_mask_100_count_1.jpg",
+    "angle": 45,
+    "ms": 96.96,
+    "faces": []
+  },
+  {
+    "file": "Dataset/withoutmask/without_mask_100_count_1.jpg",
+    "angle": -45,
+    "ms": 94.49,
+    "faces": []
+  },
+  {
+    "file": "Dataset/withmask/with_mask_76_count_1.jpg",
+    "angle": 0,
+    "ms": 75.26,
+    "faces": [
+      {
+        "box": [
+          0,
+          39,
+          317,
+          416
+        ],
+        "source": "Eyes",
+        "mask": "Mask"
+      }
+    ]
+  },
+  {
+    "file": "Dataset/withmask/with_mask_76_count_1.jpg",
+    "angle": 15,
+    "ms": 112.22,
+    "faces": []
+  },
+  {
+    "file": "Dataset/withmask/with_mask_76_count_1.jpg",
+    "angle": -15,
+    "ms": 99.49,
+    "faces": []
+  },
+  {
+    "file": "Dataset/withmask/with_mask_76_count_1.jpg",
+    "angle": 30,
+    "ms": 114.39,
+    "faces": []
+  },
+  {
+    "file": "Dataset/withmask/with_mask_76_count_1.jpg",
+    "angle": -30,
+    "ms": 97.72,
+    "faces": []
+  },
+  {
+    "file": "Dataset/withmask/with_mask_76_count_1.jpg",
+    "angle": 45,
+    "ms": 107.95,
+    "faces": []
+  },
+  {
+    "file": "Dataset/withmask/with_mask_76_count_1.jpg",
+    "angle": -45,
+    "ms": 95.27,
+    "faces": []
+  }
+]

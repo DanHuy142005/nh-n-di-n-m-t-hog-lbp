@@ -1,0 +1,318 @@
+# Phát hiện khuôn mặt, khẩu trang và kính bằng Python
+
+Chạy `main.py` để chọn webcam, ảnh hoặc video. LBP là mặc định. Chế độ phân tích khẩu trang/kính đã bật sẵn, kết hợp LBP với Haar và cặp mắt để hỗ trợ khuôn mặt bị che. Chương trình xử lý cục bộ bằng OpenCV/NumPy trên CPU.
+
+## Chạy ngay
+
+Nhấp đúp `run.bat`, hoặc dùng Python trong môi trường đã cài:
+
+```powershell
+.\.venv\Scripts\python.exe main.py
+```
+
+Trong cửa sổ, giữ **LBP**, nguồn **0** và tùy chọn **Phân tích khẩu trang/kính + hỗ trợ Haar và cặp mắt**, rồi nhấn **Bắt đầu**. Có thể chọn ảnh/video bằng **Chọn file**. Nút **Kiểm tra Dataset → báo cáo CSV** chạy thư mục `Dataset` cạnh mã nguồn và lưu CSV có thời gian vào `artifacts`.
+
+- Khung xanh: ước lượng có khẩu trang (`Mask`).
+- Khung cam: ước lượng không có khẩu trang (`No mask`).
+- Khung vàng: chưa đủ thông tin về khẩu trang (`Unknown`).
+- Khung nhỏ xanh dương: mắt được phát hiện.
+
+Ảnh/camera chỉ vẽ các khung, không có chữ, nhãn trạng thái hoặc bảng FPS trên hình. Trạng thái chi tiết còn được ghi vào console khi xử lý ảnh và CSV khi chạy Dataset.
+
+Nhấn **q/Esc** để thoát camera/video hoặc dừng dataset và trở lại cửa sổ chọn. Với ảnh tĩnh, nhấn phím bất kỳ. IDE cần chọn interpreter `.venv\Scripts\python.exe`.
+
+## Chạy bằng dòng lệnh
+
+```powershell
+# Webcam, phân tích khẩu trang và kính đã bật mặc định
+.\.venv\Scripts\python.exe main.py --source 0
+
+# Ảnh; thêm --headless để chỉ in kết quả
+.\.venv\Scripts\python.exe main.py --source Dataset/withmask/with_mask_76_count_1.jpg
+
+# Video; lưu khung và nhãn, không có âm thanh
+.\.venv\Scripts\python.exe main.py --source video.mp4 --output detected.mp4
+
+# Dataset và báo cáo; chọn tên CSV mới khi chạy lại
+.\.venv\Scripts\python.exe main.py --dataset --headless --report output.csv
+
+# Lưu cả ảnh đã vẽ khung, giữ cấu trúc thư mục con
+.\.venv\Scripts\python.exe main.py --dataset Dataset --headless --report results.csv --save-images detected_images
+
+# Chỉ chạy LBP nguyên bản để đối chiếu
+.\.venv\Scripts\python.exe main.py --source 0 --faces-only
+
+# Giới hạn kiểm tra bằng số khung hình
+.\.venv\Scripts\python.exe main.py --source 0 --headless --max-frames 5
+
+.\.venv\Scripts\python.exe main.py --help
+```
+
+`run.bat` cũng chuyển tiếp các tham số dòng lệnh. Đường dẫn nguồn tương đối tính từ thư mục chạy; XML và Dataset mặc định tính từ thư mục chứa `main.py`. Đầu ra phải có tên mới và thư mục cha tồn tại; `--save-images` tạo thư mục đích nếu cần. Không đặt thư mục ảnh đầu ra bên trong Dataset khi đánh giá lại để tránh đếm cả ảnh đã sinh.
+
+| Tham số | Mặc định | Ý nghĩa |
+| --- | --- | --- |
+| `--source` | `0` | Webcam theo chỉ số ASCII, hoặc đường dẫn ảnh/video |
+| `--method` | `lbp` | `lbp` hoặc `hog` (cần Dlib) |
+| `--faces-only` | Tắt | Chỉ chạy bộ phát hiện mặt đã chọn; tắt phân tích và Haar/mắt bổ sung |
+| `--frontal-only` | Tắt | Với LBP, bỏ các lượt quét nghiêng và mặt ngang bổ sung |
+| `--resize-width` | `640` | Chiều rộng xử lý; 0 giữ nguyên; giữ tỷ lệ ảnh |
+| `--scale-factor` | `1.1` | >1, hữu hạn; quét LBP/Haar |
+| `--min-neighbors` | `4` | >=0; LBP, Haar tối thiểu 4 |
+| `--min-size W H` | `24 24` | Kích thước mặt tối thiểu |
+| `--upsample` | `0` | >=0; chỉ HOG; 0 như mẫu webcam, 1 hỗ trợ mặt nhỏ nhưng tốn CPU hơn |
+| `--hog-threshold` | `0.15` | Ngưỡng điểm HOG gốc; tăng để bỏ kết quả yếu, không phải xác suất |
+| `--output` | Không lưu | Ảnh đầu ra, hoặc video `.avi`/`.mp4` |
+| `--headless` | Tắt | Không mở cửa sổ OpenCV |
+| `--max-frames N` | Không giới hạn | Dừng sau N khung hình/ảnh dataset |
+| `--dataset [DIR]` | Không chạy dataset | Không truyền DIR: dùng `Dataset` cạnh mã nguồn |
+| `--report` | Không lưu CSV | Báo cáo cho `--dataset` |
+| `--save-images DIR` | Không lưu ảnh | Ảnh có khung cho `--dataset` |
+
+Webcam tự động chạy nhận diện trong luồng riêng, giữ tối đa một khung chờ mới nhất để tránh tích lũy độ trễ. Sau lần tìm thấy đầu tiên, khung được duy trì bằng optical flow và đối chiếu hình ảnh vùng mắt/trán ở từng khung mới. Một lần bỏ sót mắt không xóa khung; mặt vẫn khớp hình ảnh sẽ tiếp tục được theo dõi dù bộ nhận diện chưa tìm lại được trong nhiều lần quét. Các kết quả nhận diện đến chậm được đưa về vị trí hiện tại và làm mượt, thay vì xóa rồi tạo lại toàn bộ khung. Khi người rời camera hoặc không còn khớp hình ảnh, khung được bỏ. Tìm mắt ở độ phân giải hiển thị giúp tìm mặt bị khẩu trang che, cả khi bắt đầu đã đeo khẩu trang. Mẫu màu da được chọn từ phần mặt còn lộ để giảm ảnh hưởng tóc và ánh sáng webcam.
+
+FPS được in ra console khi thoát. Với webcam, FPS này là tốc độ luồng hình hiển thị; `Background analyses` và `Analysis ms/update` đo phần nhận diện riêng, không có nghĩa mọi khung đều được chạy đầy đủ mô hình. Bản theo dõi mới được thử trên webcam 640×480 có cửa sổ: 150 khung đạt 29,63 FPS; lượt kiểm tra 240 khung đạt 29,68 FPS. Trong lượt thứ hai, từ lần tìm thấy đầu tiên ở khung 150 đến khung 239 đều có khung nhận diện. Đây là thống kê sự có mặt của khung, không phải đánh giá tọa độ/khẩu trang bằng nhãn chuẩn. Tốc độ thực tế phụ thuộc camera và máy. Ảnh, Dataset và video file tiếp tục chạy xử lý từng khung. Có thể giảm `--resize-width` để giảm tải thêm.
+
+## Chuyển các file C++
+
+| File C++ | Python tương ứng |
+| --- | --- |
+| `helper.h` | `helper.py`: đọc XML/ảnh, danh sách ảnh và metadata từ tên file |
+| `maskdetection.h` | `maskdetection.py`: tiền xử lý, tìm mặt/mắt, phân đoạn da Cr và so sánh vùng mũi/miệng với phần trên mặt |
+| `main.cpp` | `evaluation.py` và chế độ `main.py --dataset`: duyệt ảnh, đếm và xuất CSV |
+
+`main.py` tích hợp webcam, ảnh và video. `realtime.py` chứa phần nhận diện nền, tìm mặt từ mắt và theo dõi cho webcam. `detectors.py` giữ adapter LBP/HOG; `utils.py` xử lý resize, vẽ khung và đo FPS. Các file C++ gốc được giữ để đối chiếu.
+
+Ba header C++ được tham chiếu nhưng chưa có là `preprocessing.h`, `facedetection.h`, `postprocessing.h`. Các bước tương ứng được tái dựng trong Python; không thể khẳng định kết quả giống hệt bản C++ đầy đủ.
+
+C++ còn tham chiếu `lbpcascade_frontalface_improved.xml` và các thư mục `Haarcascades`/`LBPcascades` chưa có. Python dùng `models/lbpcascade_frontalface.xml` hiện có, XML `haarcascade_eye_tree_eyeglasses.xml` bạn thêm, và các Haar XML đi kèm gói `opencv-python`.
+
+Pipeline mặc định:
+
+1. Resize, ảnh xám, cân bằng histogram cho LBP.
+2. Tìm mặt LBP/HOG và bổ sung Haar; kiểm tra vùng mắt và hợp nhất khung trùng.
+3. Tìm cặp mắt hợp lý để đề xuất mặt khi khẩu trang làm bộ phát hiện mặt bỏ sót.
+4. Phân đoạn màu da YCrCb/Cr với Otsu và mẫu da thích nghi trên trán/cầu mũi, so sánh vùng mũi/miệng.
+5. Tìm dấu hiệu cầu/gọng kính quanh mắt; kết quả kính là ước lượng.
+6. Vẽ khung, hoặc ghi báo cáo CSV với dataset.
+
+XML `haarcascade_eye_tree_eyeglasses.xml` là **bộ tìm mắt có hỗ trợ kính**, không phải bộ phân loại có/không có kính. Đây cũng là cách OpenCV sử dụng XML này trong [ví dụ phát hiện mặt và mắt](https://docs.opencv.org/4.12.0/db/d28/tutorial_cascade_classifier.html). Tìm được mắt không tự động tạo nhãn có kính.
+
+## Dataset và giới hạn kết quả
+
+Dataset có 200 ảnh và 215 khuôn mặt theo hậu tố `_count_N`. Nhãn mask và số mặt từ tên ảnh chỉ dùng trong báo cáo, không được truyền vào bộ phát hiện. Không huấn luyện bằng Dataset; thuật toán dùng các cascade có sẵn và quy tắc xử lý ảnh.
+
+Báo cáo bản trước: `artifacts/dataset_final.csv`. Báo cáo sau lọc nhận nhầm: `artifacts/fp_dataset_final.csv`. Đối chiếu LBP đơn: `artifacts/dataset_lbp_only.csv`. `artifacts/validation.txt` ghi kết quả tổng hợp và kiểm thử.
+
+| Chế độ | Số khung phát hiện | Ảnh có số khung bằng số mặt trong tên file | Tổng thiếu theo ảnh | Tổng dư theo ảnh |
+| --- | --- | --- | --- | --- |
+| LBP đơn | 174 | 141/200 | 52 | 11 |
+| LBP + Haar + cặp mắt | 209 | 172/200 | 18 | 12 |
+
+Thuật toán đã được phát triển và xem xét trên chính dataset này; đây không phải đánh giá trên tập kiểm tra độc lập.
+
+CSV ghi số mặt kỳ vọng/phát hiện, số thiếu/dư, trạng thái mask và ước lượng kính. Chênh lệch số lượng không chứng minh khung đúng vị trí. Dataset không có tọa độ mặt hoặc nhãn kính nên không thể tính độ chính xác định vị hay độ chính xác kính. Thống kê phân loại trên ảnh một mặt chỉ xét các ảnh có đúng một khung và trạng thái mask xác định; không phải độ chính xác toàn dataset.
+
+Có thể bỏ sót hoặc nhận nhầm khi mắt nhắm/bị tóc che, kính tối màu, mặt nghiêng/nhỏ, ánh sáng kém, ảnh đen trắng, râu hoặc khẩu trang gần màu da. Chưa có mô hình chuyên dụng được huấn luyện cho khẩu trang/kính. Chương trình không nhận dạng danh tính.
+
+Ảnh mẫu: `artifacts/mask_glasses.png` (kính + khẩu trang), `artifacts/multiple_masks_detected.png` (ba người), `artifacts/black_mask_detected.png` (khẩu trang tối).
+
+## Cài đặt và kiểm thử
+
+Đã dùng Python 3.12.10, OpenCV 4.12.0.88 và NumPy 2.2.6. Dùng OpenCV có GUI; bản headless không hỗ trợ cửa sổ camera.
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe -m unittest discover -s tests -v
+.\.venv\Scripts\python.exe -m pip check
+```
+
+HOG đã được tích hợp từ mẫu trong thư mục `HOG` và kiểm thử với Dlib thật. `requirements.txt` cài `dlib-bin==20.0.1.post1` trên Windows, hoặc `dlib==20.0.1` trên hệ khác. Gói [dlib-bin trên PyPI](https://pypi.org/project/dlib-bin/20.0.1.post1/) cung cấp wheel cộng đồng cho Windows/Python 3.12 x64; trong môi trường hiện tại không cần build C++. Bản Dlib nguồn trên hệ khác vẫn có thể cần CMake và trình biên dịch. Không cần tải riêng mô hình mặt vì bộ frontal HOG có sẵn trong Dlib.
+
+Đã đạt 44 bài unittest, gồm chuỗi đeo khẩu trang mô phỏng và kiểm tra giữ khung trên ảnh mặt đeo khẩu trang suốt 180 khung/6 giây khi không nhận diện lại. Có kiểm tra phục hồi khi mất điểm theo dõi, làm mượt kết quả nhảy tọa độ, kết quả đến chậm, nhiều người và bỏ khung khi mặt biến mất. Các kiểm tra hàng chờ, lỗi luồng, video AVI/MP4 và đường dẫn có dấu vẫn đạt. Bộ phát hiện ảnh/Dataset vẫn đạt các bài kiểm tra cũ; báo cáo 200 ảnh phía trên thuộc chế độ ảnh. Các bài tự động mock cửa sổ OpenCV; lượt webcam có cửa sổ được chạy riêng. Chưa có đánh giá độ chính xác trên video người thật đeo khẩu trang được gán nhãn.
+
+Chi tiết kiểm tra bản theo dõi mới: `artifacts/tracking_validation.txt`. Báo cáo tốc độ của bản trước: `artifacts/webcam_validation.txt`.
+
+XML và ảnh dùng đọc byte để hỗ trợ đường dẫn có dấu. Với video Windows có đường dẫn Unicode, chương trình tạo hard link đầu vào trong thư mục tạm ASCII (hoặc sao chép nếu khác ổ đĩa), ghi video tạm rồi chuyển về tên đích khi đóng writer. TEMP/TMP cần có đường dẫn ASCII. Tài nguyên camera/video được giải phóng khi kết thúc; video ghi dở có thể còn lại nếu quá trình gặp lỗi.
+
+
+## False Positive update
+
+The existing modules and asynchronous webcam design are retained. Eye cascades
+no longer scan the entire scene: candidate head ROIs come from face detections
+or bounded, textured skin components for masked-face recovery. These components
+are proposals only; eyes verify them before a recovered face is emitted. Frontal
+HOG/LBP/Haar detections provide the alternative when colour cues are unreliable.
+Flat walls/slow illumination gradients, invalid aspect ratios, undersized boxes
+and duplicate/nested boxes are filtered. Blue eye rectangles are rendered only
+inside the upper part of an accepted face ROI.
+
+LBP defaults to min-neighbors 4 (previously 3); scale-factor remains 1.1 and
+min-size remains 24x24. Native HOG scores use threshold 0.15 without an extra
+inference pass. No stricter colour gate or three-hit requirement is imposed on
+all faces. Known-face visual tracking is retained to limit flicker.
+
+At the time of the False Positive update, 35 tests passed, including wall/brick
+negatives, eye ROI, drawing bounds, duplicate boxes and mask regressions. Dlib
+was not installed at that stage. The HOG integration below now verifies real
+Dlib execution as part of 44 passing tests.
+
+Current webcam smoke run: 150 displayed frames, 27.33 FPS, 6.91 ms foreground
+processing/frame, 36.67 ms/background analysis. Older recorded display runs were
+about 29.7 FPS, but scene content was not identical; these are not controlled
+benchmarks. The four fixed positive-image acquisition timings are recorded
+before/after in artifacts/fp_baseline.json and artifacts/fp_positive_results.json.
+
+On the 200-image dataset (215 expected faces), the final pipeline emits 194 boxes;
+174 images have the expected count, summed deficits are 25 and extras are 4.
+The previous pipeline emitted 209 boxes with 172 expected-count images,
+18 deficits and 12 extras. Thus fewer surplus boxes comes with some additional
+misses. Counts are not verified localisation precision/recall because face boxes
+and eyewear labels are unavailable. The negative fixtures are procedural, not
+labelled recordings of the user's actual wall/objects. Colour-based acquisition
+can miss heavily colour-cast or monochrome masked faces unsupported by frontal
+cascades; small/tilted/occluded faces can still be missed.
+
+Detailed validation: artifacts/fp_validation.txt. Original touched modules were
+saved in artifacts/fp_fix_backup before this update.
+
+## Chạy HOG từ code mẫu
+
+Chạy `main.py`, chọn **HOG (Dlib)** rồi nhấn **Bắt đầu**. Hoặc dùng lệnh:
+
+```powershell
+.\.venv\Scripts\python.exe main.py --method hog --source 0
+.\.venv\Scripts\python.exe main.py --method hog --source video.mp4
+.\.venv\Scripts\python.exe main.py --method hog --source Dataset/withoutmask/without_mask_100_count_1.jpg
+
+# HOG thuần, tương tự mẫu gốc; bỏ phần Haar/mắt hỗ trợ
+.\.venv\Scripts\python.exe main.py --method hog --source 0 --faces-only
+
+# Tìm mặt nhỏ hơn (tăng chi phí nhận diện)
+.\.venv\Scripts\python.exe main.py --method hog --upsample 1 --hog-threshold 0.15
+
+# Entry point trong thư mục mẫu cũng dùng pipeline của main
+.\.venv\Scripts\python.exe HOG/opencv_webcam_face_detection.py
+```
+
+`HOG/detector.py` giữ API `ObjectDetector` từ mẫu và bổ sung bộ mặt HOG mặc định.
+`detectors.py` nạp adapter này; ảnh BGR được đổi sang RGB trước khi Dlib xử lý,
+theo [ví dụ chính thức của Dlib](https://github.com/davisking/dlib/blob/master/python_examples/face_detector.py).
+Điểm HOG được lọc bằng `--hog-threshold`, box được đổi về tọa độ chung rồi qua
+bộ lọc hình dạng/NMS hiện có. HOG được gọi ngay từ lượt quét webcam đầu tiên.
+
+Chế độ mặc định kết hợp HOG với hỗ trợ Haar/ROI mắt để giữ khả năng tìm mặt
+đeo kính/khẩu trang; đây không phải mọi kết quả đều do HOG thuần tìm ra.
+`--faces-only` chạy riêng HOG, xử lý mỗi khung; tốc độ có thể thấp hơn chế độ
+webcam mặc định dùng nhận diện nền và theo dõi. HOG frontal có thể bỏ sót mặt bị
+che, mặt nhỏ hoặc nghiêng mạnh; tăng upsample không bảo đảm giải quyết hết.
+
+File `HOG/thieves.svm` được giữ nguyên. API `ObjectDetector(loadPath=...)` đã được
+thử nạp/chạy SVM, kể cả đường dẫn tiếng Việt, nhưng ứng dụng dùng bộ mặt dựng
+sẵn theo mẫu webcam. Không tự coi mô hình SVM chưa rõ nhãn huấn luyện là bộ
+phát hiện mặt chung.
+
+Đã đạt **44 kiểm thử**, gồm Dlib thật, đối chiếu với mẫu native, RGB, score,
+nạp SVM, video, nền âm tính và hồi quy LBP/khẩu trang. Webcam HOG mặc định chạy
+150 khung có cửa sổ đạt **27,80 FPS**, 53 lượt nhận diện nền với trung bình
+40,48 ms/lượt trên máy này. Đây là tốc độ hiển thị; nhận diện chạy riêng và
+không có cam kết tốc độ/độ chính xác trên mọi máy. Chi tiết: `artifacts/hog_validation.txt`.
+
+## LBP chính diện, nghiêng và mặt ngang trái/phải
+
+Chạy `main.py`, chọn **LBP (chính diện + nghiêng + mặt ngang)** rồi nhấn **Bắt đầu**.
+Các góc nghiêng và mặt ngang được bật sẵn cho webcam, ảnh và video; HOG vẫn dùng pipeline riêng.
+
+```powershell
+.\.venv\Scripts\python.exe main.py --method lbp --source 0
+
+# Tắt các lượt quét nghiêng/mặt ngang để so sánh với bộ chính diện trước đây
+.\.venv\Scripts\python.exe main.py --method lbp --source 0 --frontal-only
+
+# Chạy trực tiếp entry point trong thư mục mẫu
+.\.venv\Scripts\python.exe "LBP mat ngang/FaceDet.py"
+```
+
+`LBP mat ngang/lbpcascade_profileface.xml` là cascade LBP cửa sổ 20×34
+cho mặt quay sang phải, theo chú thích trong XML. Chương trình quét thêm ảnh
+lật ngang để tìm hướng còn lại và đổi tọa độ khung về ảnh gốc, kể cả khi quét
+trong một vùng mặt đã theo dõi. Model này hỗ trợ **quay mặt sang bên**. Bản hiện
+tại bổ sung xoay ảnh để hỗ trợ cả đầu nghiêng trong mặt phẳng ảnh như mô tả bên dưới.
+
+Khung mặt ngang phải qua kiểm tra kích thước, tỷ lệ, chi tiết ảnh và có ít
+nhất một mắt hợp lệ hoặc được cascade Haar mặt ngang xác nhận độc lập.
+Không bắt buộc hai mắt như mặt chính diện. Các khung trùng với mặt đã có,
+kể cả khung lệch nhưng dùng chung một mắt, được loại bỏ. Mắt chỉ được tìm
+trong phần trên của vùng mặt đề xuất. Không quét mắt trên toàn cảnh.
+
+Webcam giữ luồng nhận diện nền và optical flow hiện có; quét toàn cảnh trên
+ảnh thu nhỏ và làm mới mặt ngang trong vùng theo dõi. Không thêm chữ vào ảnh.
+Phân tích khẩu trang/kính chính diện được giữ nguyên; với mặt ngang, hai
+thuộc tính này để `Unknown` vì quy tắc chính diện không phù hợp cho góc này
+(khung thường có màu vàng).
+
+`FaceDet.py` trong thư mục mẫu đã chuyển sang Python 3/OpenCV 4 và gọi pipeline
+của `main.py`, thay các đường dẫn máy cũ và API `cv2.cv`. Bản mẫu ban đầu được
+giữ tại `artifacts/profile_reference/FaceDet_legacy.py`.
+
+Lượt webcam 640×480 của bản chỉ bổ sung mặt ngang trước đây đạt **27,96 FPS** cho 180 khung,
+63 lượt nhận diện nền, trung bình 48,40 ms/lượt. Đây là FPS hiển thị trên máy
+hiện tại, không phải số lần chạy toàn bộ mô hình mỗi giây. Đã đạt **55 kiểm thử**,
+bao gồm
+XML thật, tọa độ hai hướng/ROI, trường hợp chỉ thấy một mắt, loại khung trùng,
+chuyển lại chính diện và hồi quy khẩu trang/HOG. Dataset hiện có không cung cấp
+nhãn góc mặt hoặc bounding box chuẩn; chưa đánh giá định lượng độ chính xác
+trên video mặt ngang có nhãn. Chi tiết: `artifacts/lbp_profile_validation.txt`.
+
+Báo cáo bản trước `artifacts/lbp_profile_dataset_final.csv`: 200 ảnh không lỗi,
+194 khung, 174 ảnh đúng số lượng, tổng thiếu 25 và dư 4 theo nhãn tên file;
+các số lượng này bằng bản trước khi thêm mặt ngang. Đây không phải phép đo
+độ chính xác định vị hoặc khả năng nhận diện mặt ngang.
+
+### Quét các góc 0°, ±15°, ±30°, ±45°
+
+Tham khảo cách nhớ hướng mặt `lastface` và quét profile trên ảnh gốc/lật trong
+[JennaSys/facetrack](https://github.com/JennaSys/facetrack/blob/master/facetrack2.py).
+Mẫu đó không có sẵn phần quét bảy góc; phần xoay ảnh và đổi tọa độ được bổ sung
+trong `detectors.py`. XML đang dùng có nội dung mô hình tương đương
+[LBP Profile Face của OpenCV](https://github.com/opencv/opencv/blob/4.x/data/lbpcascades/lbpcascade_profileface.xml).
+
+Bộ chính diện 0° được giữ nguyên. Các lượt bổ sung dùng LBP frontal và LBP
+profile hai hướng ở các góc còn lại. Canvas xoay được mở rộng để không cắt
+mặt; bốn góc khung và khung mắt được đổi ngược qua phép xoay, tỷ lệ resize và
+độ lệch ROI về frame gốc. Loại khung nằm chủ yếu trên vùng đệm, thiếu chi tiết,
+sai hình học hoặc thiếu bằng chứng mắt/cascade xác nhận. NMS ưu tiên cặp mắt
+hợp lệ và điểm mô hình, loại các khung trùng giữa nhiều góc.
+
+Mặt đeo khẩu trang còn được tìm từ cặp mắt trong các vùng đầu hợp lệ đã xoay,
+không quét mắt trên toàn cảnh. Phần quét nghiêng dùng CLAHE riêng để nền đệm
+không làm lệch tương phản. Trước khi chạy quy tắc kính/khẩu trang cũ, vùng mặt
+nghiêng được đưa về tư thế thẳng. Mặt quay ngang chỉ lộ một mắt vẫn để thuộc
+tính `Unknown`; nhãn kính/khẩu trang là ước lượng, chưa phải mô hình phân loại chuyên dụng.
+
+Webcam ưu tiên góc vừa nhận diện trong ROI của mặt đã theo dõi, chia quét toàn
+cảnh thành ba nhóm `(0, +15, -15)`, `(0, +30, -30)`, `(0, +45, -45)` qua các lượt
+nhận diện nền. Ảnh/video file quét đủ bảy góc nên tốn thời gian hơn trước.
+Ảnh quét nghiêng giới hạn 400 pixel chiều rộng, 480 pixel chiều cao, giữ tỷ lệ.
+Theo dõi LBP giữ bốn góc vùng mặt thay vì liên tục xoay khung bao chữ nhật, để
+tránh khung phình dần khi đầu xoay. HOG và giao diện không chữ trên ảnh được giữ nguyên.
+
+Đã đạt **64 kiểm thử**, gồm cascade thật trên hai ảnh khuôn mặt xoay ở cả sáu
+góc khác 0°, kính/khẩu trang, tọa độ ROI/resize, vùng đệm, NMS, lịch quét webcam
+và khung theo dõi khi xoay nhiều lần. Trên hai ảnh ví dụ xoay bảy góc, bản trước
+tìm được khung ở 4/14 trường hợp, bản mới tìm được 14/14; đây là kiểm tra giới
+hạn trên ảnh xoay nhân tạo, không đại diện độ chính xác video nghiêng thực tế.
+Xem `artifacts/rotation_results.jpg` và chạy lại bằng `artifacts/check_rotation.py`.
+
+Dataset 200 ảnh: **203 khung**, **181 ảnh đúng số lượng**, tổng thiếu **16**, dư
+**4**, không lỗi xử lý (`artifacts/lbp_rotation_dataset.csv`). Bản trước lần lượt
+là 194, 174, 25, 4. Đã xem các khung mới trong `artifacts/rotation_new_faces.jpg`;
+dataset vẫn không có nhãn tọa độ/góc mặt để tính precision/recall chuẩn.
+Chi tiết kiểm tra và FPS: `artifacts/lbp_rotation_validation.txt`.
+
+Webcam 640×480 của bản quét nghiêng: 180 khung đạt **27,93 FPS hiển thị**,
+26 lượt phân tích nền, trung bình **224,49 ms/lượt**. Quét nhiều góc tăng thời
+gian phân tích; optical flow và luồng hình không phải chờ mỗi lượt quét này.
+Đây là lượt đo trên máy hiện tại, không phải cam kết tốc độ trên mọi máy hoặc
+đánh giá độ chính xác trên video mặt nghiêng thật có nhãn.

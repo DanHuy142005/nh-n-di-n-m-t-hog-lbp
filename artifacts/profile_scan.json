@@ -1,0 +1,123 @@
+[
+  {
+    "file": "Dataset\\withmask\\with_mask_24_count_1.jpg",
+    "box": [
+      226,
+      48,
+      390,
+      327
+    ],
+    "score": 1.1675542742013931,
+    "flipped": false
+  },
+  {
+    "file": "Dataset\\withmask\\with_mask_34_count_1.jpg",
+    "box": [
+      45,
+      78,
+      92,
+      158
+    ],
+    "score": 0.2730854004621506,
+    "flipped": true
+  },
+  {
+    "file": "Dataset\\withmask\\with_mask_39_count_1.jpg",
+    "box": [
+      320,
+      277,
+      373,
+      366
+    ],
+    "score": 2.8467925041913986,
+    "flipped": true
+  },
+  {
+    "file": "Dataset\\withmask\\with_mask_68_count_1.jpg",
+    "box": [
+      188,
+      245,
+      241,
+      335
+    ],
+    "score": 1.1395559757947922,
+    "flipped": false
+  },
+  {
+    "file": "Dataset\\withmask\\with_mask_89_count_1.jpg",
+    "box": [
+      299,
+      140,
+      332,
+      196
+    ],
+    "score": 1.1967150121927261,
+    "flipped": false
+  },
+  {
+    "file": "Dataset\\withoutmask\\without_mask_29_count_1.jpg",
+    "box": [
+      222,
+      370,
+      266,
+      445
+    ],
+    "score": 0.2846906930208206,
+    "flipped": true
+  },
+  {
+    "file": "Dataset\\withoutmask\\without_mask_38_count_1.jpg",
+    "box": [
+      50,
+      318,
+      106,
+      413
+    ],
+    "score": 1.2490710467100143,
+    "flipped": false
+  },
+  {
+    "file": "Dataset\\withoutmask\\without_mask_58_count_1.jpg",
+    "box": [
+      230,
+      275,
+      295,
+      386
+    ],
+    "score": 1.128761574625969,
+    "flipped": true
+  },
+  {
+    "file": "Dataset\\withoutmask\\without_mask_61_count_1.jpg",
+    "box": [
+      176,
+      172,
+      218,
+      244
+    ],
+    "score": 0.20568576455116272,
+    "flipped": false
+  },
+  {
+    "file": "Dataset\\withoutmask\\without_mask_71_count_1.jpg",
+    "box": [
+      119,
+      21,
+      146,
+      67
+    ],
+    "score": 1.1093128472566605,
+    "flipped": false
+  },
+  {
+    "file": "Dataset\\withoutmask\\without_mask_97_count_1.jpg",
+    "box": [
+      50,
+      92,
+      138,
+      242
+    ],
+    "score": 2.026019260287285,
+    "flipped": false
+  }
+]

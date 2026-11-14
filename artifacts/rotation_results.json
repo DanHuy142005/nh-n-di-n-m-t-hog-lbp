@@ -1,0 +1,268 @@
+[
+  {
+    "file": "Dataset/withoutmask/without_mask_100_count_1.jpg",
+    "angle": 0,
+    "ms": 789.02,
+    "faces": [
+      {
+        "box": [
+          41,
+          98,
+          286,
+          343
+        ],
+        "source": "LBP",
+        "mask": "No mask",
+        "glasses": "Unknown",
+        "scan_angle": 0.0
+      }
+    ]
+  },
+  {
+    "file": "Dataset/withoutmask/without_mask_100_count_1.jpg",
+    "angle": 15,
+    "ms": 607.36,
+    "faces": [
+      {
+        "box": [
+          85,
+          124,
+          339,
+          378
+        ],
+        "source": "LBP",
+        "mask": "No mask",
+        "glasses": "Unknown",
+        "scan_angle": 0.0
+      }
+    ]
+  },
+  {
+    "file": "Dataset/withoutmask/without_mask_100_count_1.jpg",
+    "angle": -15,
+    "ms": 934.32,
+    "faces": [
+      {
+        "box": [
+          96,
+          132,
+          342,
+          378
+        ],
+        "source": "LBP",
+        "mask": "No mask",
+        "glasses": "Unknown",
+        "scan_angle": 0.0
+      }
+    ]
+  },
+  {
+    "file": "Dataset/withoutmask/without_mask_100_count_1.jpg",
+    "angle": 30,
+    "ms": 996.37,
+    "faces": [
+      {
+        "box": [
+          81,
+          100,
+          420,
+          439
+        ],
+        "source": "LBP Rotated",
+        "mask": "No mask",
+        "glasses": "Unknown",
+        "scan_angle": -30.0
+      }
+    ]
+  },
+  {
+    "file": "Dataset/withoutmask/without_mask_100_count_1.jpg",
+    "angle": -30,
+    "ms": 891.93,
+    "faces": [
+      {
+        "box": [
+          98,
+          122,
+          400,
+          423
+        ],
+        "source": "LBP Rotated",
+        "mask": "No mask",
+        "glasses": "Unknown",
+        "scan_angle": 15.0
+      }
+    ]
+  },
+  {
+    "file": "Dataset/withoutmask/without_mask_100_count_1.jpg",
+    "angle": 45,
+    "ms": 701.08,
+    "faces": [
+      {
+        "box": [
+          93,
+          89,
+          447,
+          442
+        ],
+        "source": "LBP Rotated",
+        "mask": "No mask",
+        "glasses": "Unknown",
+        "scan_angle": -45.0
+      }
+    ]
+  },
+  {
+    "file": "Dataset/withoutmask/without_mask_100_count_1.jpg",
+    "angle": -45,
+    "ms": 706.63,
+    "faces": [
+      {
+        "box": [
+          95,
+          102,
+          436,
+          443
+        ],
+        "source": "LBP Rotated",
+        "mask": "No mask",
+        "glasses": "Unknown",
+        "scan_angle": 30.0
+      }
+    ]
+  },
+  {
+    "file": "Dataset/withmask/with_mask_76_count_1.jpg",
+    "angle": 0,
+    "ms": 688.83,
+    "faces": [
+      {
+        "box": [
+          0,
+          39,
+          317,
+          416
+        ],
+        "source": "Eyes",
+        "mask": "Mask",
+        "glasses": "Glasses?",
+        "scan_angle": 0.0
+      }
+    ]
+  },
+  {
+    "file": "Dataset/withmask/with_mask_76_count_1.jpg",
+    "angle": 15,
+    "ms": 740.38,
+    "faces": [
+      {
+        "box": [
+          0,
+          37,
+          417,
+          490
+        ],
+        "source": "LBP Rotated Eyes",
+        "mask": "Mask",
+        "glasses": "Glasses?",
+        "scan_angle": -15.0
+      }
+    ]
+  },
+  {
+    "file": "Dataset/withmask/with_mask_76_count_1.jpg",
+    "angle": -15,
+    "ms": 647.73,
+    "faces": [
+      {
+        "box": [
+          4,
+          34,
+          420,
+          485
+        ],
+        "source": "LBP Rotated Eyes",
+        "mask": "Mask",
+        "glasses": "Glasses?",
+        "scan_angle": 15.0
+      }
+    ]
+  },
+  {
+    "file": "Dataset/withmask/with_mask_76_count_1.jpg",
+    "angle": 30,
+    "ms": 535.32,
+    "faces": [
+      {
+        "box": [
+          11,
+          36,
+          483,
+          526
+        ],
+        "source": "LBP Rotated Eyes",
+        "mask": "Mask",
+        "glasses": "Glasses?",
+        "scan_angle": -30.0
+      }
+    ]
+  },
+  {
+    "file": "Dataset/withmask/with_mask_76_count_1.jpg",
+    "angle": -30,
+    "ms": 776.15,
+    "faces": [
+      {
+        "box": [
+          17,
+          26,
+          498,
+          526
+        ],
+        "source": "LBP Rotated Eyes",
+        "mask": "Mask",
+        "glasses": "Glasses?",
+        "scan_angle": 30.0
+      }
+    ]
+  },
+  {
+    "file": "Dataset/withmask/with_mask_76_count_1.jpg",
+    "angle": 45,
+    "ms": 835.65,
+    "faces": [
+      {
+        "box": [
+          17,
+          29,
+          521,
+          533
+        ],
+        "source": "LBP Rotated Eyes",
+        "mask": "Mask",
+        "glasses": "Glasses?",
+        "scan_angle": -45.0
+      }
+    ]
+  },
+  {
+    "file": "Dataset/withmask/with_mask_76_count_1.jpg",
+    "angle": -45,
+    "ms": 770.86,
+    "faces": [
+      {
+        "box": [
+          30,
+          16,
+          537,
+          523
+        ],
+        "source": "LBP Rotated Eyes",
+        "mask": "Mask",
+        "glasses": "Glasses?",
+        "scan_angle": 45.0
+      }
+    ]
+  }
+]

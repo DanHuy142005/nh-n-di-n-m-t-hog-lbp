@@ -1,0 +1,30 @@
+{
+  "Dataset/withmask/with_mask_30_count_1.jpg": {
+    "ms": 423.9391000000978,
+    "faces": 1,
+    "masks": [
+      "Mask"
+    ]
+  },
+  "Dataset/withmask/with_mask_76_count_1.jpg": {
+    "ms": 120.04690000003393,
+    "faces": 1,
+    "masks": [
+      "Mask"
+    ]
+  },
+  "Dataset/withoutmask/without_mask_100_count_1.jpg": {
+    "ms": 156.6261000002669,
+    "faces": 1,
+    "masks": [
+      "No mask"
+    ]
+  },
+  "Dataset/withoutmask/without_mask_76_count_1.jpg": {
+    "ms": 124.98740000000907,
+    "faces": 1,
+    "masks": [
+      "No mask"
+    ]
+  }
+}

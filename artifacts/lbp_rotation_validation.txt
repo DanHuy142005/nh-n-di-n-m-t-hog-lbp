@@ -1,0 +1,95 @@
+LBP multi-angle validation - 2026-11-14
+
+References read
+https://github.com/JennaSys/facetrack/blob/master/facetrack2.py
+https://github.com/opencv/opencv/blob/4.x/data/lbpcascades/lbpcascade_profileface.xml
+facetrack uses lastface to prefer the last successful frontal/profile direction
+and flips images for the other profile direction. Its active profile cascade
+is Haar; LBP profile is a commented option. It does not implement seven-angle
+scanning. The current change implements rotation/mapping itself, retaining the
+existing asynchronous worker instead of the sample's Raspberry Pi servo code.
+The supplied LBP profile XML and OpenCV 4.x XML were compared as XML element
+tags/text after whitespace normalization and matched semantically.
+
+Changes
+Existing modules retained. LBP extensions scan 0,+15,-15,+30,-30,+45,-45 degrees.
+The old frontal pass handles zero; added passes run frontal LBP and the supplied
+LBP profile model on original/mirrored rotated views. Eye-based masked-face
+recovery remains bounded to head proposals or a previously tracked face ROI.
+Frontal HOG inference, thresholds and attributes pipeline are not changed.
+
+Expanded rotation canvas; inverse maps all four face and eye box corners through
+rotation, actual per-axis resize factors, and ROI translation. Profiles are
+unflipped before the inverse affine mapping. Reject detections with <90% polygon
+coverage of real source ROI pixels. Geometry, native scores, texture and eye or
+independent cascade verification guard new candidates. Ranked NMS deduplicates
+across angles. Existing occupied-face/shared-eye filters protect frontal faces.
+
+Additional rotated views use CLAHE on the original grayscale pixels, avoiding
+global-histogram distortion from flat canvas borders. Tilted frontal crops are
+rectified before existing mask/glasses heuristics. True profile attributes remain
+Unknown because frontal heuristics are not calibrated for side views.
+
+Webcam scans the last successful angle first in the face ROI. Full acquisition
+cycles (0,+15,-15), (0,+30,-30), (0,+45,-45) across worker updates. Full static
+image/video processing scans all seven. Rotation working copy is <=400px wide,
+<=480px high, retaining aspect ratio. Display remains asynchronous; all-seven
+static-image processing is substantially slower than the old single-angle pass.
+LBP tracking retains a face quadrilateral and transforms it directly, preventing
+repeated enclosing-box inflation on successive small rotations. HOG tracker
+behavior remains unchanged. Existing rectangles-only overlay retained.
+--frontal-only disables added LBP pose scans for comparison/rollback.
+
+Automated tests
+.venv\Scripts\python.exe -X utf8 -m unittest discover -s tests -q
+64 tests passed in 19.367 seconds.
+New checks: expanded-canvas inverse mapping at every angle, ROI+resize mapping,
+combined mirrored profile+rotation+ROI mapping, padding and clipping, rectified
+color crops, score/eye-based duplicate selection and separate neighbors,
+last-angle reuse and complete scheduled coverage, repeated optical-flow rotation
+without bounding-box inflation, actual cascades on tilted faces/mask/glasses.
+Existing HOG/native Dlib/video/Unicode/wall/eye bounds/mask/tracking tests passed.
+Coordinate fault cases use controlled native outputs; the positive rotation
+image tests run real cascades without mocking their detections.
+
+Controlled image smoke check
+Two local examples, each resized to width 320 then rotated with an expanded
+canvas and neutral gray padding at all seven angles (14 input images).
+Frozen prior modules in artifacts/rotation_backup were rerun on identical inputs.
+Prior detector: 4/14 inputs had a detected box; new detector: 14/14 inputs had
+one box. For both examples the mask state matched; the mask+glasses example kept
+Glasses? at all seven angles. Tests require IoU >0.45 relative to the transformed
+upright detector box for nonzero angles. That reference is not a human annotation.
+Results: rotation_baseline.json, rotation_results.json, rotation_results.jpg.
+Repeat current check: .venv\Scripts\python.exe artifacts/check_rotation.py
+These two synthetic rotations are not a representative pose/video benchmark.
+No annotated real profile/yaw or rolling-head video accuracy has been measured.
+
+Dataset regression
+artifacts/lbp_rotation_dataset.csv: 200 images, 215 expected faces, 203 boxes,
+181 expected-count images, summed deficits 16, summed extras 4, zero errors.
+Previous lbp_profile_dataset_final.csv: 194 boxes, 174 expected-count images,
+deficits 25, extras 4. Nine newly detected boxes were visually checked in
+rotation_new_faces.jpg and lie on faces. Dataset has no face coordinates or
+eyewear/pose annotations; these count metrics are not localization precision
+or recall. Mask/glasses rules remain approximate and can misclassify faces.
+
+Webcam smoke runs (no webcam images/video saved)
+Final: .venv\Scripts\python.exe -X utf8 -u main.py --method lbp --source 0 --max-frames 180
+640x480 with window: 180 frames, 27.93 display FPS, 7.32 ms foreground/frame,
+26 background analyses, 224.49 ms/update, 0.70 faces/frame.
+Earlier run concurrent with dataset evaluation: 27.98 FPS, 8.75 ms foreground,
+18 analyses, 324.62 ms/update. Final run had no dataset evaluation in parallel.
+Previous profile-only smoke was 27.96 FPS and 48.40 ms/background update in a
+different scene. Multi-angle inference costs more; visual tracking/UI continue
+between updates. These are smoke measurements, not controlled benchmarks.
+
+Native live-detector image sequence: mask+glasses example rotated +45 degrees,
+clock 0.0/0.4/0.8/0.9 seconds. The first two scheduled groups found no result;
+at 0.8 seconds it acquired LBP Rotated Eyes at correction -45, Mask, Glasses?.
+The next update refreshed the same pose and attributes locally. This is a static
+image replay through LiveMaskDetector, not a recorded human webcam pose test.
+
+Usage: run main.py, choose LBP (chinh dien + nghieng + mat ngang), Start.
+Or: .venv\Scripts\python.exe main.py --method lbp --source 0
+No additional dependencies/models are required beyond the current environment.

@@ -1,0 +1,53 @@
+LBP profile integration validation - 2026-11-14
+
+Implementation
+- Existing frontal LBP/Haar/eye mask recovery and HOG mode retained.
+- Supplied LBP mat ngang/lbpcascade_profileface.xml loaded with native OpenCV.
+  Its XML header documents a 20x34 right-facing profile model. A mirrored pass
+  supplies left-facing detection: x = ROI width - x - box width, plus ROI offset.
+- Profile candidates require valid geometry/texture, native score >= 0, and
+  one visible eye OR independent Haar-profile support; two eyes are not required.
+- Eyes searched only within upper face-candidate ROIs. Frontal/profile proposals
+  sharing the same eye and identical mirrored detections are deduplicated.
+- Side-view mask/glasses attributes remain Unknown; frontal heuristics are not
+  calibrated for these poses. Frontal attributes and HOG behavior are preserved.
+- Webcam keeps background inference and optical flow. Profile refresh uses a
+  local face ROI; full acquisition uses a copy <=400px wide.
+- --frontal-only disables additional profile detection.
+- Original Python 2/OpenCV 2 sample saved in profile_reference/FaceDet_legacy.py.
+  LBP mat ngang/FaceDet.py now delegates safely to main with Python 3/OpenCV 4.
+
+Tests
+Command: .venv\Scripts\python.exe -m unittest discover -s tests -q
+55 tests passed in 7.062 seconds.
+Includes real XML loading/blank negatives, deterministic mirrored/ROI mapping,
+single-eye profiles, unsupported candidates, verifier fallback, identical-box
+and shared-eye duplicates, separate neighbors, frontal-only control, local
+profile refresh, transition back to frontal, safe sample import and existing
+HOG/video/wall/eye bounds/mask/tracking regressions.
+Positive pose/coordinate tests use controlled cascade results. Real cascades
+are used for model loading and negatives. This is not native profile recall.
+
+Dataset
+artifacts/lbp_profile_dataset_final.csv: 200 images, 215 expected faces,
+194 detections, 174 expected-count images, summed deficits 25, extras 4,
+zero errors. Counts equal the pre-profile artifacts/fp_dataset_final.csv.
+An initial extra box on with_mask_24_count_1.jpg shared an eye with the accepted
+frontal face. The shared-eye filter removes it; see profile_dataset_filtered.png.
+Dataset has no ground-truth boxes, pose angles or eyewear labels. Count equality
+does not establish localization precision/recall or profile detection accuracy.
+
+Webcam (no images/video saved)
+Command: .venv\Scripts\python.exe -u main.py --method lbp --source 0 --max-frames 180
+640x480, OpenCV window, 180 displayed frames, 27.96 average display FPS,
+6.61 ms foreground/frame, 63 background analyses, 48.40 ms/background update,
+0.52 faces/frame. Measured before final duplicate filters, which add no model
+inference. Prior LBP smoke run was 27.33 FPS in a different scene; these are not
+controlled benchmarks. Display FPS is not full inference rate or pose accuracy.
+
+Run main.py and choose LBP, or:
+  .venv\Scripts\python.exe main.py --method lbp --source 0
+Use --frontal-only for comparison.
+This model supports side-facing/yaw poses, not arbitrary in-plane head roll.
+Small, occluded or masked profiles may still be missed. No annotated real
+profile video accuracy evaluation has been performed.

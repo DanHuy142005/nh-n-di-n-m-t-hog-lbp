@@ -1,0 +1,33 @@
+HOG integration validation
+Windows x64, Python 3.12.10, OpenCV 4.12.0.88, NumPy 2.2.6
+Installed distribution: dlib-bin 20.0.1.post1; imported dlib 20.0.1
+
+HOG/detector.py ObjectDetector now defaults to Dlib frontal HOG.
+Main GUI/CLI, images, video, dataset and webcam use the supplied adapter.
+RGB input follows the supplied webcam example. Default upsample is 0;
+--hog-threshold defaults to .15 and can be adjusted. Native score filtering,
+geometry and NMS apply. The selected HOG runs on the first webcam scan.
+Default assisted webcam mode retains Haar/ROI-eye recovery and visual tracking.
+--faces-only selects pure HOG, processing each frame without assistance.
+
+44 unittest tests passed, including 9 actual-Dlib HOG tests:
+CLI controls, RGB and score handling, native-demo rectangle equivalence,
+inclusive-coordinate sample compatibility, custom SVM path/loading/execution,
+first live HOG scan plus mask assistance, image/video roundtrip, safe sample
+launcher and negative flat/repeated backgrounds. Existing LBP regressions pass.
+py_compile passed for modified production modules. pip check passed.
+
+Actual webcam source 0 with OpenCV window, 640x480:
+150 frames; 27.80 display FPS; 8.10 ms foreground/frame;
+53 background analyses; 40.48 ms/update; exit code 0.
+No camera images/video saved. Live scene was not manually annotated.
+
+The unmasked image without_mask_100_count_1.jpg yields one native HOG face
+matching the original demo with upsample 0 and threshold 0.
+Masked-face recovery is tested through the assisted pipeline, not claimed to
+come solely from frontal HOG. Pure frontal HOG can miss masked/small/tilted faces.
+
+HOG/thieves.svm is unchanged. Explicit ObjectDetector(loadPath=...) was tested,
+but its class labels/accuracy were not established; it is not the default
+frontal-face model. Training APIs remain, but no model was trained this turn.
+The previous 200-image dataset reports describe LBP assistance, not HOG accuracy.

@@ -1,0 +1,39 @@
+False-positive filtering validation
+Environment: Windows, Python 3.12.10, OpenCV 4.12.0.88, NumPy 2.2.6
+
+35 tests passed; py_compile passed; pip check passed.
+Original production modules saved under artifacts/fp_fix_backup.
+Existing application modules and webcam threading retained; no new dependency.
+
+Changes:
+- Eye search limited to bounded/texture-checked face/head ROIs.
+- Mask recovery uses skin-component head proposals plus paired-eye validation,
+  with no full-scene eye cascade scan.
+- Flat/gradient surfaces, invalid face shapes, tiny and duplicate boxes filtered.
+- Single-eye weak cascade proposals need stronger Haar support.
+- Blue boxes outside upper-face bounds are not rendered.
+- LBP minNeighbors default 4; HOG native score threshold .15 (not a probability).
+
+Selected real-image checks (one face each retained):
+with_mask_30_count_1.jpg: Mask.
+with_mask_76_count_1.jpg: Mask with glasses-capable eye recovery.
+without_mask_100_count_1.jpg: No mask.
+without_mask_76_count_1.jpg: No mask, glasses image.
+Timings: fp_baseline.json and fp_positive_results.json (individual acquisitions,
+not statistical performance benchmarks).
+
+Webcam source 0, window shown, 150 frames:
+27.33 display FPS, 6.91 ms foreground/frame;
+53 background analyses, 36.67 ms/update. Normal exit.
+No webcam image or video saved.
+
+Dataset final: 200 images, 215 expected faces, 194 detections;
+174 images with expected count; 25 summed deficits and 4 extras.
+Before: 209 detections, 172 expected-count images; 18 deficits and 12 extras.
+The deficit increase is a recall tradeoff, not evidence of universal improvement.
+
+Limitations:
+No face-box labels, real negative-scene labels or eyewear labels are available.
+The negative fixtures are synthetic wall/gradient/repeated-brick scenes.
+Real Dlib is unavailable; HOG native scoring is adapter-tested only.
+No claim of zero false positives or unchanged recall on all masked faces.

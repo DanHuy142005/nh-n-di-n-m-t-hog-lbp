@@ -1,0 +1,36 @@
+Webcam responsiveness and masked-face update
+Date: 2026-11-13
+Environment: Windows, Python 3.12.10, OpenCV 4.12.0.88, NumPy 2.2.6
+
+Actual webcam source 0, resize width 640:
+- Headless: 150 frames, 29.42 display-loop FPS, 4.73 ms UI processing/frame.
+  29 background analyses, 172.43 ms per analysis on average.
+- With actual OpenCV window: 120 frames, 29.72 display-loop FPS, 1.25 ms UI processing/frame.
+  35 background analyses, 83.83 ms per analysis on average.
+- Both runs exited with code 0 and released capture/detection resources.
+- Scene content differed between runs; these are not mask-accuracy measurements.
+- Background classification updates at its own speed; 30 display FPS does not mean 30 classifications/second.
+
+24 unittests passed, py_compile passed, pip check passed.
+New coverage: no overlay text, eye acquisition with an already covered face,
+synthetic white/blue/black mask transitions on a real face, low lighting/hair,
+optical-flow motion and lost/expired tracks, bounded latest-frame queue,
+nonblocking UI during a deliberately blocked scan, worker failures/shutdown,
+and expiry of unknown mask history.
+
+Implementation:
+- Full-resolution webcam eyes are searched first to acquire covered faces.
+- Known faces are refreshed from a local eye region while putting on a mask.
+- A smaller frontal-face scan provides periodic support for missing eyes.
+- Detection runs in one background worker, with at most one pending latest frame.
+- Optical flow updates boxes between scans and expires unconfirmed tracks.
+- Webcam camera mode requests 640x480, 30 FPS and a one-frame buffer.
+- No text, status labels, FPS HUD or label backgrounds are rendered.
+- Face/eye rectangles and mask-based colours remain.
+- Still-image/dataset algorithms remain covered by the previous regression tests.
+
+Limitations:
+No labelled recording of a real person physically putting on/removing a mask
+was available in this session. Transition regressions use synthetic lower-face
+occlusion on real image pixels. Mask/glasses estimates can still be wrong.
+Measured FPS depends on the camera, computer, scene and output recording.
