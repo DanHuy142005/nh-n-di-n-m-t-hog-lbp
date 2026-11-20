@@ -10,7 +10,7 @@ import cv2
 import numpy as np
 
 from detectors import DetectorConfig, detect_faces, load_detector
-from helper import ROOT, read_image
+from helper import ROOT, ARCHIVE_ROOT, read_image
 from HOG.detector import ObjectDetector
 from main import main, parse_args
 from maskdetection import MaskDetector
@@ -36,7 +36,7 @@ class HOGTests(unittest.TestCase):
                 parse_args(['--hog-threshold='+invalid])
 
     def test_real_hog_matches_native_webcam_example(self):
-        frame,_ = preprocess(read_image(ROOT/'Dataset/withoutmask/without_mask_100_count_1.jpg'),640,'hog')
+        frame,_ = preprocess(read_image(ARCHIVE_ROOT/'Dataset/withoutmask/without_mask_100_count_1.jpg'),640,'hog')
         gray = cv2.cvtColor(frame,cv2.COLOR_BGR2GRAY)
         rgb = cv2.cvtColor(frame,cv2.COLOR_BGR2RGB)
         native = self.dlib.get_frontal_face_detector()
@@ -60,7 +60,7 @@ class HOGTests(unittest.TestCase):
         np.testing.assert_array_equal(captured[0][0],cv2.cvtColor(frame,cv2.COLOR_BGR2RGB))
 
     def test_sample_predict_keeps_inclusive_coordinates(self):
-        frame,_ = preprocess(read_image(ROOT/'Dataset/withoutmask/without_mask_100_count_1.jpg'),640,'hog')
+        frame,_ = preprocess(read_image(ARCHIVE_ROOT/'Dataset/withoutmask/without_mask_100_count_1.jpg'),640,'hog')
         rgb = cv2.cvtColor(frame,cv2.COLOR_BGR2RGB)
         rectangles = self.detector(rgb)
         self.assertEqual(self.detector.predict(rgb),[(r.left(),r.top(),r.right(),r.bottom()) for r in rectangles])
@@ -77,7 +77,7 @@ class HOGTests(unittest.TestCase):
             self.assertEqual(detect_faces(gray,self.detector,'hog',DetectorConfig(),frame=frame),[])
 
     def test_custom_svm_loads_from_vietnamese_directory(self):
-        detector = ObjectDetector(loadPath=ROOT/'HOG/thieves.svm')
+        detector = ObjectDetector(loadPath=ARCHIVE_ROOT/'HOG/thieves.svm')
         rectangles,scores,indices = detector.run(np.zeros((200,200,3),np.uint8),0,0)
         self.assertEqual(len(rectangles),len(scores))
         self.assertEqual(len(rectangles),len(indices))
@@ -86,18 +86,18 @@ class HOGTests(unittest.TestCase):
 
     def test_hog_is_used_on_first_live_scan_and_masks_remain_supported(self):
         analyzer = MaskDetector('hog',DetectorConfig())
-        frame,_ = preprocess(read_image(ROOT/'Dataset/withoutmask/without_mask_100_count_1.jpg'),640,'hog')
+        frame,_ = preprocess(read_image(ARCHIVE_ROOT/'Dataset/withoutmask/without_mask_100_count_1.jpg'),640,'hog')
         with patch.object(analyzer,'detect',wraps=analyzer.detect) as scan:
             results = LiveMaskDetector(analyzer).detect(frame)
             scan.assert_called_once()
         self.assertTrue(any(result.source == 'HOG' for result in results))
-        masked,_ = preprocess(read_image(ROOT/'Dataset/withmask/with_mask_76_count_1.jpg'),640,'hog')
+        masked,_ = preprocess(read_image(ARCHIVE_ROOT/'Dataset/withmask/with_mask_76_count_1.jpg'),640,'hog')
         results = LiveMaskDetector(analyzer).detect(masked)
         self.assertTrue(any(result.mask == 'Mask' for result in results))
 
     def test_hog_image_cli_and_pure_video_roundtrip(self):
         with contextlib.redirect_stdout(io.StringIO()):
-            self.assertEqual(main(['--method','hog','--source',str(ROOT/'Dataset/withoutmask/without_mask_100_count_1.jpg'),
+            self.assertEqual(main(['--method','hog','--source',str(ARCHIVE_ROOT/'Dataset/withoutmask/without_mask_100_count_1.jpg'),
                                    '--headless','--faces-only']),0)
         with tempfile.TemporaryDirectory() as tmp:
             source,output = Path(tmp)/'source.avi',Path(tmp)/'output.avi'
@@ -116,7 +116,7 @@ class HOGTests(unittest.TestCase):
                 capture.release()
 
     def test_sample_launcher_is_safe_to_import_and_routes_to_hog(self):
-        spec = importlib.util.spec_from_file_location('hog_sample',ROOT/'HOG/opencv_webcam_face_detection.py')
+        spec = importlib.util.spec_from_file_location('hog_sample',ARCHIVE_ROOT/'HOG/opencv_webcam_face_detection.py')
         module = importlib.util.module_from_spec(spec)
         with patch('cv2.VideoCapture') as capture:
             spec.loader.exec_module(module)

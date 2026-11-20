@@ -11,6 +11,7 @@ import numpy as np
 
 
 ROOT = Path(__file__).resolve().parent
+ARCHIVE_ROOT = ROOT / "ko sử dung"
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
 
 

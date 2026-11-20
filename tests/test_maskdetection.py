@@ -9,7 +9,7 @@ from unittest.mock import patch
 import cv2
 import numpy as np
 
-from helper import ROOT, VideoPaths, get_file_names, read_image, write_image
+from helper import ROOT, ARCHIVE_ROOT, VideoPaths, get_file_names, read_image, write_image
 from main import parse_args, run
 from maskdetection import MaskDetector, eye_pairs, glasses_detection, oronasal_eye_region_comparison
 
@@ -58,7 +58,7 @@ class MaskDetectionTests(unittest.TestCase):
                 read_image(directory / 'broken.jpg')
 
     def test_real_mask_face_recovery_and_glasses(self):
-        path = ROOT / 'Dataset/withmask/with_mask_76_count_1.jpg'
+        path = ARCHIVE_ROOT / 'Dataset/withmask/with_mask_76_count_1.jpg'
         if not path.exists():
             self.skipTest('Local dataset unavailable')
         from utils import preprocess
@@ -74,7 +74,7 @@ class MaskDetectionTests(unittest.TestCase):
             self.assertTrue(0 <= y1 < y2 <= frame.shape[0])
 
     def test_false_face_proposal_does_not_block_mask_recovery(self):
-        path = ROOT / 'Dataset/withmask/with_mask_30_count_1.jpg'
+        path = ARCHIVE_ROOT / 'Dataset/withmask/with_mask_30_count_1.jpg'
         if not path.exists():
             self.skipTest('Local dataset unavailable')
         from utils import preprocess

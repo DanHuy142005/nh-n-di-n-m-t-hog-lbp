@@ -6,7 +6,7 @@ from unittest.mock import patch
 import cv2
 import numpy as np
 
-from helper import ROOT, read_image
+from helper import ROOT, ARCHIVE_ROOT, read_image
 from maskdetection import FaceResult, MaskDetector
 from realtime import FlowTracker, LiveMaskDetector, WebcamDetector, live_mask_comparison
 from utils import draw_overlay, preprocess
@@ -50,7 +50,7 @@ class RealtimeTests(unittest.TestCase):
         self.assertEqual(tracker.update(frame,1.8),[])
 
     def test_masked_face_stays_visible_through_six_seconds_without_redetection(self):
-        path = ROOT/'Dataset/withmask/with_mask_76_count_1.jpg'
+        path = ARCHIVE_ROOT/'Dataset/withmask/with_mask_76_count_1.jpg'
         if not path.is_file():
             self.skipTest('Local dataset unavailable')
         frame,_ = preprocess(read_image(path),320,'lbp')
@@ -129,7 +129,7 @@ class RealtimeTests(unittest.TestCase):
         self.assertEqual(live_mask_comparison(np.full_like(face,120))[0],'Unknown')
 
     def test_real_eye_acquisition_and_mask_transition(self):
-        path = ROOT/'Dataset/withoutmask/without_mask_100_count_1.jpg'
+        path = ARCHIVE_ROOT/'Dataset/withoutmask/without_mask_100_count_1.jpg'
         if not path.is_file():
             self.skipTest('Local dataset unavailable')
         clock = lambda: 0.0
@@ -151,7 +151,7 @@ class RealtimeTests(unittest.TestCase):
                 self.assertEqual(results[0].mask,'Mask')
                 self.assertEqual(len(results[0].eyes),2)
         # A person can also start with a mask already on, without a known face.
-        masked_frame,_ = preprocess(read_image(ROOT/'Dataset/withmask/with_mask_30_count_1.jpg'),640,'lbp')
+        masked_frame,_ = preprocess(read_image(ARCHIVE_ROOT/'Dataset/withmask/with_mask_30_count_1.jpg'),640,'lbp')
         acquired = LiveMaskDetector(MaskDetector()).detect(masked_frame)
         self.assertTrue(any(result.mask == 'Mask' and len(result.eyes) == 2 for result in acquired))
 

@@ -18,6 +18,7 @@ class DetectionTests(unittest.TestCase):
         args = parse_args([])
         self.assertEqual((args.source, args.method, args.resize_width), ('0','lbp',640))
         self.assertEqual(resolve_source('12'),12)
+        self.assertTrue(parse_args(['--dataset']).dataset.is_dir())
         for argv in (['--method','cnn'], ['--resize-width','-1'], ['--upsample','-1'],
                      ['--min-size','0','30'], ['--min-neighbors','-1'],
                      ['--scale-factor','1'], ['--scale-factor','nan'], ['--scale-factor','inf']):
@@ -112,6 +113,7 @@ class DetectionTests(unittest.TestCase):
             capture.isOpened.return_value=opened
             capture.read.side_effect=reads
             with patch('cv2.VideoCapture',return_value=capture), patch('cv2.imshow'), \
+                 patch('main.open_webcam',return_value=(capture,None)), \
                  patch('cv2.waitKey',return_value=key), patch('cv2.destroyAllWindows') as destroy, \
                  contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
                 self.assertEqual(run(parse_args([])),expected)

@@ -4,7 +4,7 @@ The supplied C++ references missing preprocessing/facedetection/postprocessing
 headers. Their stages are implemented here. Mask and glasses decisions are
 heuristics, not probabilities from trained mask/eyewear classifiers.
 """
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from itertools import combinations
 from pathlib import Path
 
@@ -12,7 +12,7 @@ import cv2
 import numpy as np
 
 from detectors import (DetectorConfig, detect_faces, load_detector,
-                       valid_face_box, suppress_boxes, face_texture, aligned_face)
+                       valid_face_box, suppress_boxes, face_texture, aligned_face, detection_view)
 from helper import ROOT, load_cascade
 
 
@@ -153,6 +153,8 @@ class MaskDetector:
         self.face = load_detector(method, root / "models" / "lbpcascade_frontalface.xml")
         haar_dir = Path(cv2.data.haarcascades)
         self.haar = load_cascade(haar_dir / "haarcascade_frontalface_default.xml", "Haar face")
+        self.haar_alt = (load_cascade(haar_dir / 'haarcascade_frontalface_alt2.xml','Haar face verifier')
+                         if self.config.video_mode else None)
         self.eye = load_cascade(root / "haarcascade_eye_tree_eyeglasses.xml", "eye/eyeglasses")
         self.plain_eye = load_cascade(haar_dir / "haarcascade_eye.xml", "eye")
         self.left_eye = load_cascade(haar_dir / "haarcascade_lefteye_2splits.xml", "left eye")
@@ -169,38 +171,51 @@ class MaskDetector:
         scale = min(1.0,320/w,480/h)
         small = cv2.resize(frame,(round(w*scale),round(h*scale))) if scale < 1 else frame
         ycc = cv2.cvtColor(small,cv2.COLOR_BGR2YCrCb).astype(np.int16)
-        skin = ((ycc[:,:,0] > 25) & (ycc[:,:,1] > 128) & (ycc[:,:,1] < 185) &
+        video = self.config.video_mode
+        skin = ((ycc[:,:,0] > (8 if video else 25)) & (ycc[:,:,1] > 128) & (ycc[:,:,1] < 185) &
                 (ycc[:,:,2] > 65) & (ycc[:,:,2] < 145) &
                 (ycc[:,:,1]-ycc[:,:,2] > 8)).astype(np.uint8)*255
         # Exclude yellow/green background surfaces that overlap broad YCrCb
         # skin thresholds. This is only a proposal cue, not a face rejection
         # criterion for the colour-independent HOG/LBP/Haar path.
         bgr = small.astype(np.int16)
-        skin[(bgr[:,:,2] <= bgr[:,:,1]+4) | (bgr[:,:,2] <= bgr[:,:,0]+8)] = 0
+        if video:
+            # Relative chroma avoids an absolute +4/+8 RGB gap excluding dim
+            # skin. These are proposals only; native face/eye evidence verifies.
+            skin[(bgr[:,:,2] < bgr[:,:,1]*1.02) | (bgr[:,:,2] < bgr[:,:,0]*1.04)] = 0
+        else:
+            skin[(bgr[:,:,2] <= bgr[:,:,1]+4) | (bgr[:,:,2] <= bgr[:,:,0]+8)] = 0
         skin = cv2.medianBlur(skin,5)
         skin = cv2.morphologyEx(skin,cv2.MORPH_CLOSE,np.ones((7,7),np.uint8))
         _,_,stats,_ = cv2.connectedComponentsWithStats(skin)
         regions = []
         for x,y,bw,bh,area in sorted(stats[1:],key=lambda row:int(row[4]),reverse=True):
-            if area < 180 or area > skin.size*.70 or not .48 < bw/max(1,bh) < 4.0:
+            if area < (70 if video else 180) or area > skin.size*.70 or not .48 < bw/max(1,bh) < 4.0:
                 continue
             cx = (x+bw/2)/scale
             top = (y-bw*.15)/scale
             fw,fh = bw*1.25/scale,max(bh*1.15,bw*1.85)/scale
             box = (max(0,round(cx-fw/2)),max(0,round(top)),
                    min(w,round(cx+fw/2)),min(h,round(top+fh)))
-            if valid_face_box(box,gray.shape,(40,40)) and face_texture(gray,box):
+            if valid_face_box(box,gray.shape,(24,24) if video else (40,40)) and face_texture(gray,box):
                 if not any(overlap(box,old) > .70 for old in regions):
                     regions.append(box)
             if len(regions) >= 8:
                 break
         return regions
 
-    def _eyes(self, gray, box):
+    def _eyes(self, gray, box, _scaled=False):
         if not valid_face_box(box,gray.shape) or not face_texture(gray,box):
             return ()
         x1, y1, x2, y2 = box
         height, width = y2-y1, x2-x1
+        if self.config.video_mode and width < 140 and not _scaled:
+            factor = min(3.,140/width)
+            crop = cv2.resize(gray[y1:y2,x1:x2],(round(width*factor),round(height*factor)),
+                              interpolation=cv2.INTER_CUBIC)
+            eyes = self._eyes(crop,(0,0,crop.shape[1],crop.shape[0]),_scaled=True)
+            return tuple((x1+round(a/factor),y1+round(b/factor),x1+round(c/factor),y1+round(d/factor))
+                         for a,b,c,d in eyes)
         top, bottom = y1+round(height*.10), y1+round(height*.60)
         roi = gray[top:bottom, x1:x2]
         minimum = max(8, round(width*.10))
@@ -229,6 +244,30 @@ class MaskDetector:
             return tuple(pairs[0])
         return tuple(sorted(eyes, key=lambda b: (b[2]-b[0])*(b[3]-b[1]), reverse=True)[:1])
 
+    def _video_face_support(self, gray, box):
+        a,b,c,d = box
+        w,h = c-a,d-b
+        x,y = max(0,a-w//5),max(0,b-h//5)
+        right,bottom = min(gray.shape[1],c+w//5),min(gray.shape[0],d+h//5)
+        raw = self.haar_alt.detectMultiScale(gray[y:bottom,x:right],scaleFactor=1.08,
+            minNeighbors=3,minSize=(max(20,round(w*.6)),max(20,round(h*.6))))
+        return any(overlap(box,(x+int(i),y+int(j),x+int(i+pw),y+int(j+ph))) > .65 for i,j,pw,ph in raw)
+
+    def _video_pair_support(self, gray, box, pair):
+        """Cross-check eye-only acquisition without any skin-tone condition."""
+        a,b,c,d = box
+        factor = min(3.,max(1.,160/(c-a)))
+        crop = cv2.resize(gray[b:d,a:c],(round((c-a)*factor),round((d-b)*factor)))
+        upper = crop[:round(crop.shape[0]*.65)]
+        detected = []
+        for cascade in (self.eye,self.plain_eye):
+            raw = cascade.detectMultiScale(upper,scaleFactor=1.08,minNeighbors=3,
+                minSize=(max(8,round(crop.shape[1]*.08)),)*2,
+                maxSize=(max(20,round(crop.shape[1]*.4)),)*2)
+            detected.append([(a+round(x/factor),b+round(y/factor),
+                              a+round((x+w)/factor),b+round((y+h)/factor)) for x,y,w,h in raw])
+        return all(all(any(overlap(eye,other) > .3 for other in group) for group in detected) for eye in pair)
+
     def profile_faces(self, frame, gray, region=None, occupied=(), occupied_eyes=(),
                       angles=None, head_regions=None):
         if self.method != "lbp" or not self.config.enable_profile:
@@ -256,15 +295,27 @@ class MaskDetector:
                                       ratio,result.angle,result.quad))
         return results
 
-    def detect(self, frame, gray=None, pose_angles=None):
-        if gray is None:
+    def detect(self, frame, gray=None, pose_angles=None, small_faces=False, recover_eyes=True,
+               primary_only=False):
+        detection_frame = frame
+        if self.config.video_mode:
+            detection_frame,gray = detection_view(frame,self.method)
+        elif gray is None:
             gray = cv2.equalizeHist(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY))
+        config = self.config
+        if small_faces:
+            config = replace(config,scale_factor=min(config.scale_factor,1.08),
+                min_size=tuple(20 if value == 24 else value for value in config.min_size),
+                upsample=max(1,config.upsample) if self.method == 'hog' else config.upsample)
         height, width = gray.shape[:2]
         candidates = [(box, self.method.upper()) for box in
-                      detect_faces(gray, self.face, self.method, self.config, frame=frame,include_profiles=False)]
-        raw, _, weights = self.haar.detectMultiScale3(gray, scaleFactor=self.config.scale_factor,
-            minNeighbors=max(4, self.config.min_neighbors), minSize=self.config.min_size,
-            outputRejectLevels=True)
+                      detect_faces(gray, self.face, self.method, config, frame=detection_frame,include_profiles=False)]
+        if primary_only:
+            raw,weights = [],[]
+        else:
+            raw, _, weights = self.haar.detectMultiScale3(gray, scaleFactor=config.scale_factor,
+                minNeighbors=max(4, config.min_neighbors), minSize=config.min_size,
+                outputRejectLevels=True)
         haar_support = [(tuple(map(int, (x,y,x+w,y+h))), float(weight))
                         for (x,y,w,h), weight in zip(raw, weights)]
         for box, weight in haar_support:
@@ -282,21 +333,45 @@ class MaskDetector:
         accepted = []
         eye_cache = {}
         for box, source in candidates:
-            if not valid_face_box(box,gray.shape,self.config.min_size) or not face_texture(gray,box):
+            if not valid_face_box(box,gray.shape,config.min_size) or not face_texture(gray,box):
                 continue
             found_eyes = self._eyes(gray, box)
             if source in ("LBP", "Haar") and len(found_eyes) < 2:
-                if not any(overlap(box, other) > .45 and weight >= 5
+                # A 20-60px face cannot reliably supply two >=8px eye windows.
+                # Independent, aligned LBP+Haar support can validate that case;
+                # larger weak detections retain the original stricter gate.
+                tiny_agreement = self.config.video_mode and source == 'LBP' and max(box[2]-box[0],box[3]-box[1]) < 90
+                if primary_only:
+                    if not found_eyes or not self._video_face_support(gray,box):
+                        continue
+                elif not any(overlap(box, other) > (.65 if tiny_agreement else .45) and
+                           weight >= (3.0 if tiny_agreement else 5) and
+                           (not tiny_agreement or
+                            .65 < (box[2]-box[0])/max(1,other[2]-other[0]) < 1.55)
                            for other, weight in haar_support):
                     continue
+                if self.config.video_mode and (not found_eyes or source == 'Haar'):
+                    if not self._video_face_support(gray,box):
+                        continue
+            if self.config.video_mode and source in ('LBP','Haar'):
+                # CLAHE can also amplify curtains/printed textures. A lone
+                # Haar proposal, or a tiny LBP proposal, needs independent
+                # frontal or two-cascade eye support, not two arbitrary blobs.
+                needs_support = source == 'Haar' or max(box[2]-box[0],box[3]-box[1]) < 90
+                if needs_support and not found_eyes:
+                    continue
+                if needs_support and not self._video_face_support(gray,box):
+                    if len(found_eyes)!=2 or not self._video_pair_support(gray,box,found_eyes):
+                        continue
             accepted.append((box, source))
             eye_cache[box] = found_eyes
         candidates = accepted
 
         # Recover covered faces from validated head ROIs, never scene-wide eyes.
         recovery_eyes = {}
-        head_regions = self.face_regions(frame,gray)
-        for region in head_regions:
+        head_regions = (self.face_regions(frame,gray) if not primary_only and (recover_eyes or
+                        (self.method == 'lbp' and pose_angles != (0,))) else ())
+        for region in head_regions if recover_eyes else ():
             if any(overlap(region,box) > .75 for box,_ in candidates):
                 continue
             found = self._eyes(gray,region)
@@ -310,6 +385,8 @@ class MaskDetector:
             box = (max(0,round(cx-distance*1.125)),max(0,round(cy-distance*.936)),
                    min(width,round(cx+distance*1.125)),min(height,round(cy+distance*1.664)))
             if not valid_face_box(box,gray.shape,self.config.min_size) or not face_texture(gray,box):
+                continue
+            if self.config.video_mode and not self._video_pair_support(gray,box,found):
                 continue
             if any(overlap(box,old) > .45 for old,_ in candidates):
                 continue
@@ -325,8 +402,9 @@ class MaskDetector:
             local_eyes = tuple((a-x1,b-y1,c-x1,d-y1) for a,b,c,d in eyes)
             glasses = glasses_detection(face, local_eyes)
             results.append(FaceResult(box, eyes, mask, glasses, source, ratio))
-        results.extend(self.profile_faces(frame,gray,occupied=[r.box for r in results],
-            occupied_eyes=[eye for r in results for eye in r.eyes],angles=pose_angles,
-            head_regions=head_regions))
+        if not primary_only:
+            results.extend(self.profile_faces(frame,gray,occupied=[r.box for r in results],
+                occupied_eyes=[eye for r in results for eye in r.eyes],angles=pose_angles,
+                head_regions=head_regions))
         kept = suppress_boxes([r.box for r in results])
         return [r for r in results if r.box in kept]

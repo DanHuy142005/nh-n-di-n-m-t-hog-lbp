@@ -3,7 +3,7 @@ from unittest.mock import Mock, patch
 import cv2
 import numpy as np
 from detectors import DetectorConfig, detect_faces, valid_face_box, suppress_boxes, face_texture
-from helper import ROOT, read_image
+from helper import ROOT, ARCHIVE_ROOT, read_image
 from maskdetection import MaskDetector, FaceResult
 from realtime import LiveMaskDetector
 from utils import draw_overlay, preprocess
@@ -65,7 +65,7 @@ class FalsePositiveTests(unittest.TestCase):
         self.assertTrue(frame[60,40].any())
 
     def test_positive_mask_acquisition_uses_bounded_eye_rois(self):
-        path=ROOT/'Dataset/withmask/with_mask_76_count_1.jpg'
+        path=ARCHIVE_ROOT/'Dataset/withmask/with_mask_76_count_1.jpg'
         if not path.exists(): self.skipTest('Local dataset unavailable')
         frame,_=preprocess(read_image(path),640,'lbp')
         shapes=[]

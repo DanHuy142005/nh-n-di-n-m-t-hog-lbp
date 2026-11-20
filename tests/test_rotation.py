@@ -7,7 +7,7 @@ import numpy as np
 
 from detectors import (LBP_ANGLES, DetectorConfig, ProfileDetection, aligned_face,
                        load_detector, mapped_box, rotated_view, suppress_poses)
-from helper import ROOT, read_image
+from helper import ROOT, ARCHIVE_ROOT, read_image
 from maskdetection import FaceResult, MaskDetector
 from realtime import FlowTracker, LiveMaskDetector
 
@@ -132,12 +132,12 @@ class RotationTests(unittest.TestCase):
     def test_real_cascades_find_tilted_faces_mask_and_glasses(self):
         files = [('Dataset/withoutmask/without_mask_100_count_1.jpg','No mask'),
                  ('Dataset/withmask/with_mask_76_count_1.jpg','Mask')]
-        if any(not (ROOT/p).exists() for p,_ in files):
+        if any(not (ARCHIVE_ROOT/p).exists() for p,_ in files):
             self.skipTest('Local example images unavailable')
         analyzer = MaskDetector()
         frontal = MaskDetector(config=DetectorConfig(enable_profile=False))
         for file,state in files:
-            image = read_image(ROOT/file)
+            image = read_image(ARCHIVE_ROOT/file)
             image = cv2.resize(image,(320,round(image.shape[0]*320/image.shape[1])))
             original = frontal.detect(image)[0].box
             for angle in (15,-15,30,-30,45,-45):

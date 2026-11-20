@@ -15,6 +15,22 @@ class DetectorConfig:
     upsample: int = 0
     hog_threshold: float = 0.15
     enable_profile: bool = True
+    video_mode: bool = False
+    video_detect_width: int = 960
+    redetect_interval: float = .6
+
+
+def detection_view(frame, method):
+    """Local luminance contrast for detection, never for attribute decisions.
+
+    Preserve chroma in HOG's RGB input. No skin colour or brightness threshold
+    decides whether a person is allowed to be a face.
+    """
+    ycc = cv2.cvtColor(frame,cv2.COLOR_BGR2YCrCb)
+    ycc[:,:,0] = cv2.createCLAHE(clipLimit=2.0,tileGridSize=(8,8)).apply(ycc[:,:,0])
+    enhanced = cv2.cvtColor(ycc,cv2.COLOR_YCrCb2BGR)
+    gray = cv2.cvtColor(enhanced,cv2.COLOR_BGR2GRAY)
+    return enhanced,gray
 
 def load_detector(method: str, cascade_path: Path) -> object:
     if method == "hog":

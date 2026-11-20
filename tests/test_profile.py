@@ -7,7 +7,7 @@ import numpy as np
 
 from detectors import (DetectorConfig, LBPDetector, ProfileDetection,
                        detect_faces, load_detector)
-from helper import ROOT, read_image
+from helper import ROOT, ARCHIVE_ROOT, read_image
 from main import parse_args
 from maskdetection import MaskDetector
 from realtime import LiveMaskDetector
@@ -125,7 +125,7 @@ class ProfileTests(unittest.TestCase):
         self.assertIsNotNone(scan.call_args.args[2])
 
     def test_frontal_mask_and_hog_regressions_unchanged(self):
-        path = ROOT/'Dataset/withmask/with_mask_76_count_1.jpg'
+        path = ARCHIVE_ROOT/'Dataset/withmask/with_mask_76_count_1.jpg'
         if not path.is_file(): self.skipTest('Local dataset unavailable')
         frame,gray = preprocess(read_image(path),640,'lbp')
         enabled = MaskDetector().detect(frame,gray)
@@ -149,7 +149,7 @@ class ProfileTests(unittest.TestCase):
         self.assertTrue(any(result.source == 'LBP' for result in results))
 
     def test_legacy_example_is_safe_to_import_and_uses_main(self):
-        spec = importlib.util.spec_from_file_location('profile_sample',ROOT/'LBP mat ngang/FaceDet.py')
+        spec = importlib.util.spec_from_file_location('profile_sample',ARCHIVE_ROOT/'LBP mat ngang/FaceDet.py')
         module = importlib.util.module_from_spec(spec)
         with patch('cv2.VideoCapture') as capture:
             spec.loader.exec_module(module)
