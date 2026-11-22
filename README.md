@@ -12,6 +12,16 @@ Nhấp đúp `run.bat`, hoặc dùng Python trong môi trường đã cài:
 .\.venv\Scripts\python.exe main.py
 ```
 
+### Mang sang máy Windows khác
+
+Chép nguyên thư mục dự án rồi nhấp đúp `run.bat`. Máy cần Windows 10/11 64-bit, quyền ghi vào thư mục dự án và Internet khi thiết lập lần đầu. Không cần chép `.venv`, `.venv.backup.*`, `.logs`, `tests` hoặc `ko sử dung` để chạy webcam/video; giữ các file Python chính, `bootstrap.ps1`, `requirements.txt`, `HOG/detector.py` và các XML ở nguyên vị trí.
+
+`run.bat` gọi `bootstrap.ps1` để tự tìm Python 3.12 64-bit. Nếu chưa có, script tải Python 3.12.10 từ [python.org](https://www.python.org/downloads/release/python-31210/), kiểm tra chữ ký rồi [cài im lặng cho người dùng hiện tại](https://docs.python.org/3.12/using/windows.html#installing-without-ui), không sửa PATH hệ thống. Sau đó tự tạo `.venv`, cài đúng phiên bản OpenCV/NumPy/Dlib bằng wheel và mở chương trình. Môi trường cũ không chạy được sẽ được đổi tên thành `.venv.backup.<thời gian>`, không xóa dữ liệu. Những lần sau dùng lại môi trường đã có, không cài lại nếu các thư viện hợp lệ.
+
+Không có lệnh `pause` hoặc bước yêu cầu nhấn Enter. Script cũng tắt Quick Edit trong console để việc chọn chữ không làm treo tiến trình. Nhật ký thiết lập gần nhất ở `.logs/setup.log`. Nếu có lỗi, chạy `./run.bat` từ PowerShell để đọc thông báo; chương trình trả mã lỗi thay vì dừng chờ phím. Tham số vẫn được chuyển tiếp, ví dụ `./run.bat --method hog --source 0`.
+
+Đây là trình tự thiết lập tự động cho Windows, không phải bản exe độc lập: máy mới chưa có Python/thư viện vẫn cần tải chúng ở lần chạy đầu.
+
 Trong cửa sổ, giữ **LBP**, nguồn **0** và tùy chọn **Phân tích khẩu trang/kính + hỗ trợ Haar và cặp mắt**, rồi nhấn **Bắt đầu**. Có thể chọn ảnh/video bằng **Chọn file**. Nút **Kiểm tra Dataset → báo cáo CSV** chạy thư mục `ko sử dung/Dataset` và lưu CSV có thời gian vào `artifacts`.
 
 - Khung xanh: ước lượng có khẩu trang (`Mask`).
