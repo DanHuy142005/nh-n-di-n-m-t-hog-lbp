@@ -148,6 +148,7 @@ class ProfileTests(unittest.TestCase):
             results = detector.detect(image)
         self.assertTrue(any(result.source == 'LBP' for result in results))
 
+    @unittest.skipUnless((ARCHIVE_ROOT/'LBP mat ngang/FaceDet.py').is_file(),'Optional archived example unavailable')
     def test_legacy_example_is_safe_to_import_and_uses_main(self):
         spec = importlib.util.spec_from_file_location('profile_sample',ARCHIVE_ROOT/'LBP mat ngang/FaceDet.py')
         module = importlib.util.module_from_spec(spec)

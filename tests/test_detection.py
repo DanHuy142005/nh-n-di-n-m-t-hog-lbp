@@ -18,10 +18,10 @@ class DetectionTests(unittest.TestCase):
         args = parse_args([])
         self.assertEqual((args.source, args.method, args.resize_width), ('0','lbp',640))
         self.assertEqual(resolve_source('12'),12)
-        self.assertTrue(parse_args(['--dataset']).dataset.is_dir())
         for argv in (['--method','cnn'], ['--resize-width','-1'], ['--upsample','-1'],
                      ['--min-size','0','30'], ['--min-neighbors','-1'],
-                     ['--scale-factor','1'], ['--scale-factor','nan'], ['--scale-factor','inf']):
+                     ['--scale-factor','1'], ['--scale-factor','nan'], ['--scale-factor','inf'],
+                     ['--dataset'], ['--report','result.csv'], ['--save-images','images'], ['--faces-only']):
             with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as exc:
                 parse_args(argv)
             self.assertEqual(exc.exception.code,2)
@@ -112,7 +112,7 @@ class DetectionTests(unittest.TestCase):
             capture=Mock()
             capture.isOpened.return_value=opened
             capture.read.side_effect=reads
-            with patch('cv2.VideoCapture',return_value=capture), patch('cv2.imshow'), \
+            with patch('cv2.VideoCapture',return_value=capture), patch('utils.PreviewWindow'), \
                  patch('main.open_webcam',return_value=(capture,None)), \
                  patch('cv2.waitKey',return_value=key), patch('cv2.destroyAllWindows') as destroy, \
                  contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
@@ -130,7 +130,7 @@ class DetectionTests(unittest.TestCase):
             for extension in ('avi','mp4'):
                 output=Path(tmp)/('result.'+extension)
                 args=parse_args(['--source',str(source),'--resize-width','48','--output',str(output)])
-                with patch('cv2.imshow'), patch('cv2.waitKey',return_value=0), \
+                with patch('utils.PreviewWindow'), patch('cv2.waitKey',return_value=0), \
                      patch('cv2.destroyAllWindows'), contextlib.redirect_stdout(io.StringIO()):
                     self.assertEqual(run(args),0)
                 capture=cv2.VideoCapture(str(output))

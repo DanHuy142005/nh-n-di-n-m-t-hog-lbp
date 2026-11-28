@@ -1,3 +1,4 @@
+from dataclasses import replace
 import unittest
 from unittest.mock import Mock, patch
 import cv2
@@ -55,14 +56,18 @@ class FalsePositiveTests(unittest.TestCase):
             self.assertEqual(self.analyzer.detect(image),[])
             self.assertEqual(LiveMaskDetector(self.analyzer).detect(image),[])
 
-    def test_eye_boxes_are_never_drawn_on_other_objects(self):
+    def test_overlay_only_draws_orange_face_even_with_eye_detections(self):
         frame=np.zeros((200,300,3),np.uint8)
         result=FaceResult((20,30,140,180),((40,60,60,80),(200,70,220,90),(50,150,70,170)),
                           'Mask','Unknown','Eyes')
-        draw_overlay(frame,[result.box],'lbp',None,[result])
-        self.assertFalse(frame[65:100,190:230].any())
-        self.assertFalse(frame[145:175,45:75].any())
-        self.assertTrue(frame[60,40].any())
+        for mask in ('Mask', 'No mask', 'Unknown'):
+            with self.subTest(mask=mask):
+                frame.fill(0)
+                draw_overlay(frame,[result.box],'hog',None,[replace(result, mask=mask)])
+                self.assertFalse(frame[60:80,40:60].any())
+                self.assertFalse(frame[65:100,190:230].any())
+                self.assertFalse(frame[145:175,45:75].any())
+                self.assertTupleEqual(tuple(frame[30,80]), (0,100,255))
 
     def test_positive_mask_acquisition_uses_bounded_eye_rois(self):
         path=ARCHIVE_ROOT/'Dataset/withmask/with_mask_76_count_1.jpg'

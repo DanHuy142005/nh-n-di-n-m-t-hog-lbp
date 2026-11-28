@@ -50,7 +50,7 @@ class VideoRobustnessTests(unittest.TestCase):
         frame=np.random.default_rng(74).integers(10,70,(180,320,3),dtype=np.uint8)
         seen=[]
         with patch.object(analyzer,'detect',side_effect=lambda f,**kw:seen.extend(kw['pose_angles']) or []):
-            for t in (0.,1.,2.):detector._video_scan(frame,cv2.cvtColor(frame,cv2.COLOR_BGR2GRAY),[],(0,),t)
+            for t in (0.,2.,4.,6.):detector._video_scan(frame,cv2.cvtColor(frame,cv2.COLOR_BGR2GRAY),[],(0,),t)
         self.assertEqual(set(seen),{0,15,-15,30,-30,45,-45})
 
     def test_primary_video_pass_keeps_support_scans_periodic(self):
@@ -58,9 +58,12 @@ class VideoRobustnessTests(unittest.TestCase):
         frame=np.random.default_rng(76).integers(0,255,(180,320,3),dtype=np.uint8)
         face=FaceResult((100,40,150,100),(),'Unknown','Unknown','LBP')
         with patch.object(analyzer,'detect',return_value=[face]) as scan:
-            for t in (0.,.7,2.1):detector._video_scan(frame,cv2.cvtColor(frame,cv2.COLOR_BGR2GRAY),[],(0,),t)
-        self.assertEqual(scan.call_count,4)
-        self.assertTrue(scan.call_args_list[0].kwargs['primary_only'])
+            for t in (0.,.7,2.1):
+                detector.clock=lambda:t
+                detector._video_scan(frame,cv2.cvtColor(frame,cv2.COLOR_BGR2GRAY),[],(0,),t)
+        self.assertEqual(scan.call_count,3)
+        self.assertNotIn('primary_only',scan.call_args_list[0].kwargs)
+        self.assertTrue(scan.call_args_list[1].kwargs['primary_only'])
         self.assertNotIn('primary_only',scan.call_args_list[-1].kwargs)
 
     def test_primary_hog_pass_does_not_run_other_global_face_cascades(self):

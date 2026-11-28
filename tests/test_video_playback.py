@@ -4,7 +4,7 @@ from pathlib import Path
 import tempfile
 from threading import Event
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import DEFAULT, Mock, patch
 
 import cv2
 import numpy as np
@@ -135,12 +135,16 @@ class VideoPlaybackTests(unittest.TestCase):
                      patch('maskdetection.MaskDetector',side_effect=factory), \
                      patch('realtime.LiveMaskDetector',Detector), \
                      patch('realtime.VideoDetector',side_effect=AssertionError('Preview must use worker')), \
+                     patch.multiple(cv2, namedWindow=DEFAULT, resizeWindow=DEFAULT,
+                                    getWindowProperty=Mock(return_value=1),
+                                    getWindowImageRect=Mock(return_value=(0,0,320,120))), \
                      patch('cv2.imshow',side_effect=show),patch('cv2.waitKey',return_value=0), \
                      patch('cv2.destroyAllWindows'),contextlib.redirect_stdout(io.StringIO()):
                     self.assertEqual(run(parse_args(['--source',str(source),'--max-frames','2'])),0)
             finally:
                 release.set()
         self.assertEqual(len(displayed),2)
+        capture.read.assert_called_once()
         capture.release.assert_called_once()
 
     def test_headless_unicode_export_keeps_frame_count_fps_and_face_boxes(self):
@@ -178,9 +182,11 @@ class VideoPlaybackTests(unittest.TestCase):
                 self.assertEqual(len(frames),12)
                 # Face annotation survives at the first and last output frames.
                 for image in (frames[0],frames[-1]):
-                    pixel = image[130,120].astype(int)
+                    # LBP displays a 135px upright square centred on this
+                    # 110x135px head; its left edge is x=108.
+                    pixel = image[130,108].astype(int)
                     self.assertGreater(pixel[1],pixel[0]+50)
-                    self.assertGreater(pixel[1],pixel[2]+50)
+                    self.assertGreater(pixel[2],pixel[1]+50)
             finally:
                 capture.release()
                 paths.close()

@@ -3,7 +3,7 @@ import io
 from threading import Event, current_thread, main_thread
 from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import DEFAULT, Mock, patch
 
 import cv2
 import numpy as np
@@ -137,6 +137,9 @@ class WebcamStartupTests(unittest.TestCase):
                     with patch('main.open_webcam',return_value=(capture,first)), \
                          patch('maskdetection.MaskDetector',side_effect=factory), \
                          patch('realtime.LiveMaskDetector',Detector), \
+                         patch.multiple(cv2, namedWindow=DEFAULT, resizeWindow=DEFAULT,
+                                        getWindowProperty=Mock(return_value=1),
+                                        getWindowImageRect=Mock(return_value=(0,0,100,80))), \
                          patch('cv2.imshow',side_effect=show) as display, \
                          patch('cv2.waitKey',return_value=0),patch('cv2.destroyAllWindows'), \
                          contextlib.redirect_stdout(io.StringIO()):

@@ -9,10 +9,73 @@ from detectors import (LBP_ANGLES, DetectorConfig, ProfileDetection, aligned_fac
                        load_detector, mapped_box, rotated_view, suppress_poses)
 from helper import ROOT, ARCHIVE_ROOT, read_image
 from maskdetection import FaceResult, MaskDetector
-from realtime import FlowTracker, LiveMaskDetector
+from realtime import FlowTracker, LiveMaskDetector, FaceOnlyAnalyzer
+from utils import draw_overlay, upright_face_box
 
 
 class RotationTests(unittest.TestCase):
+    @staticmethod
+    def _rolled_face(angle):
+        quad = np.float32([[110,70],[230,70],[230,250],[110,250]])
+        matrix = cv2.getRotationMatrix2D((170,160),angle,1.)
+        points = quad @ matrix[:,:2].T+matrix[:,2]
+        box = tuple(np.r_[np.floor(points.min(axis=0)),np.ceil(points.max(axis=0))].astype(int))
+        return FaceResult(box,(),'Unknown','Unknown','LBP Rotated',None,-angle,tuple(map(tuple,points)))
+
+    def test_lbp_draws_the_same_upright_square_at_every_head_angle(self):
+        for angle in (-45,-30,-15,0,15,30,45):
+            result = self._rolled_face(angle)
+            visible = upright_face_box(result.box,'lbp',result.quad)
+            self.assertEqual(visible,(80,70,260,250),angle)
+            frame = np.zeros((360,360,3),np.uint8)
+            draw_overlay(frame,[result.box],'lbp',None,[result])
+            self.assertTrue(frame[70,80].any())
+            self.assertTrue(frame[70,259].any())
+            self.assertTrue(frame[249,80].any())
+            self.assertTrue(frame[249,259].any())
+            self.assertFalse(frame[90:230,100:240].any())
+
+    def test_lbp_smoothing_keeps_the_head_area_when_roll_changes(self):
+        old=self._rolled_face(45)
+        for angle in (-45,-30,0,30,45):
+            new=self._rolled_face(angle)
+            for _ in range(5):
+                old=FlowTracker._smooth(old,new,(360,360))
+                self.assertAlmostEqual(abs(cv2.contourArea(np.float32(old.quad))),120*180,delta=2)
+                points=np.float32(old.quad)
+                self.assertAlmostEqual(np.linalg.norm(points[1]-points[0]),120,places=3)
+                self.assertAlmostEqual(np.linalg.norm(points[3]-points[0]),180,places=3)
+
+    def test_lbp_square_stays_upright_without_rotation_metadata(self):
+        self.assertEqual(upright_face_box((110,70,230,250),'lbp'),(80,70,260,250))
+        self.assertEqual(upright_face_box((110,70,230,250),'hog'),(110,70,230,250))
+
+    def test_lbp_outline_edges_are_antialiased(self):
+        result=self._rolled_face(15)
+        frame=np.zeros((360,360,3),np.uint8)
+        draw_overlay(frame,[result.box],'lbp',None,[result])
+        self.assertTrue(((frame[:,:,2]>0)&(frame[:,:,2]<255)).any())
+
+    def test_hog_roll_keeps_an_upright_box_with_intrinsic_head_dimensions(self):
+        result=self._rolled_face(45)
+        frame=np.zeros((360,360,3),np.uint8)
+        draw_overlay(frame,[result.box],'hog',None,[result])
+        self.assertEqual(upright_face_box(result.box,'hog',result.quad),(110,70,230,250))
+        self.assertTrue(frame[70,110].any())
+        a,b,c,d=result.box
+        self.assertFalse(frame[b,a].any())
+
+    def test_faces_only_lbp_retains_the_rotated_face_corners(self):
+        result=self._rolled_face(30)
+        pose=ProfileDetection(result.box,'LBP Rotated',(),1.,result.angle,result.quad)
+        analyzer=FaceOnlyAnalyzer('lbp',DetectorConfig())
+        with patch.object(analyzer.face,'detectMultiScale',return_value=[]), \
+             patch.object(analyzer.face,'pose_candidates',return_value=[pose]):
+            found=analyzer.detect(np.zeros((360,360,3),np.uint8))
+        self.assertEqual(len(found),1)
+        self.assertEqual(found[0].quad,result.quad)
+        self.assertEqual(found[0].angle,result.angle)
+
     def test_inverse_maps_four_corners_at_every_angle(self):
         image = np.zeros((210,320),np.uint8)
         original = np.float32([[105,55],[185,55],[185,155],[105,155]])

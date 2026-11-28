@@ -12,7 +12,8 @@ import cv2
 import numpy as np
 
 from detectors import (DetectorConfig, detect_faces, load_detector,
-                       valid_face_box, suppress_boxes, face_texture, aligned_face, detection_view)
+                       valid_face_box, suppress_boxes, face_texture, aligned_face, detection_view,
+                       filter_face_eyes, rotated_view, mapped_box)
 from helper import ROOT, load_cascade
 
 
@@ -26,6 +27,8 @@ class FaceResult:
     skin_ratio: float | None = None
     angle: float = 0.0
     quad: tuple = ()
+    from_tracking: bool = False
+    track_id: int | None = None
 
 
 def overlap(a, b):
@@ -153,8 +156,7 @@ class MaskDetector:
         self.face = load_detector(method, root / "models" / "lbpcascade_frontalface.xml")
         haar_dir = Path(cv2.data.haarcascades)
         self.haar = load_cascade(haar_dir / "haarcascade_frontalface_default.xml", "Haar face")
-        self.haar_alt = (load_cascade(haar_dir / 'haarcascade_frontalface_alt2.xml','Haar face verifier')
-                         if self.config.video_mode else None)
+        self.haar_alt = load_cascade(haar_dir / 'haarcascade_frontalface_alt2.xml','Haar face verifier')
         self.eye = load_cascade(root / "haarcascade_eye_tree_eyeglasses.xml", "eye/eyeglasses")
         self.plain_eye = load_cascade(haar_dir / "haarcascade_eye.xml", "eye")
         self.left_eye = load_cascade(haar_dir / "haarcascade_lefteye_2splits.xml", "left eye")
@@ -219,26 +221,30 @@ class MaskDetector:
         top, bottom = y1+round(height*.10), y1+round(height*.60)
         roi = gray[top:bottom, x1:x2]
         minimum = max(8, round(width*.10))
+        maximum = max(minimum,round(min(width*.34,height*.34)))
         raw = self.eye.detectMultiScale(roi, scaleFactor=1.1, minNeighbors=3,
-                                       minSize=(minimum, minimum))
+                                       minSize=(minimum, minimum),maxSize=(maximum,maximum))
         eyes = [(x1+int(x), top+int(y), x1+int(x+w), top+int(y+h)) for x,y,w,h in raw]
+        eyes = list(filter_face_eyes(eyes,box))
         pairs = eye_pairs(eyes)
         if not pairs:
             raw = self.plain_eye.detectMultiScale(roi, scaleFactor=1.07, minNeighbors=3,
-                                                  minSize=(minimum, minimum))
+                                                  minSize=(minimum, minimum),maxSize=(maximum,maximum))
             for x,y,w,h in raw:
-                box = (x1+int(x), top+int(y), x1+int(x+w), top+int(y+h))
-                if not any(overlap(box, eye) > .4 for eye in eyes):
-                    eyes.append(box)
+                eye_box = (x1+int(x), top+int(y), x1+int(x+w), top+int(y+h))
+                if not any(overlap(eye_box, eye) > .4 for eye in eyes):
+                    eyes.append(eye_box)
+            eyes = list(filter_face_eyes(eyes,box))
             pairs = eye_pairs(eyes)
         if not pairs:
             # Independent side cascades recover eyes that the glasses tree misses.
             for start, end, cascade in ((x1, x1+width//2, self.left_eye),
                                          (x1+width//2, x2, self.right_eye)):
                 raw = cascade.detectMultiScale(gray[top:bottom, start:end],
-                    scaleFactor=1.1, minNeighbors=3, minSize=(minimum, minimum))
+                    scaleFactor=1.1, minNeighbors=3, minSize=(minimum, minimum),maxSize=(maximum,maximum))
                 eyes.extend((start+int(x), top+int(y), start+int(x+w), top+int(y+h))
                             for x,y,w,h in raw)
+            eyes = list(filter_face_eyes(eyes,box))
             pairs = eye_pairs(eyes)
         if pairs:
             return tuple(pairs[0])
@@ -294,6 +300,58 @@ class MaskDetector:
             results.append(FaceResult(result.box,result.eyes,mask,glasses,result.source,
                                       ratio,result.angle,result.quad))
         return results
+
+    def enhanced_hog_faces(self, frame):
+        """Contrast fallback for webcam HOG; attributes still use original BGR."""
+        if self.method != 'hog':
+            return []
+        enhanced,gray = detection_view(frame,'hog')
+        boxes = detect_faces(gray,self.face,'hog',self.config,frame=enhanced)
+        return [FaceResult(box,self._eyes(gray,box),'Unknown','Unknown','HOG')
+                for box in boxes if face_texture(gray,box)]
+
+    def rotated_hog_faces(self, frame, angles):
+        """Webcam recovery with the same HOG model in upright rotated views."""
+        if self.method != 'hog':
+            return []
+        results = []
+        for angle in angles:
+            if not angle:
+                continue
+            view,forward = rotated_view(frame,angle)
+            gray = cv2.equalizeHist(cv2.cvtColor(view,cv2.COLOR_BGR2GRAY))
+            boxes = detect_faces(gray,self.face,'hog',self.config,frame=view)
+            inverse = cv2.invertAffineTransform(forward)
+            for box in boxes:
+                mapped = mapped_box(box,inverse,frame.shape)
+                if mapped is None or not valid_face_box(mapped[0],frame.shape,self.config.min_size):
+                    continue
+                eyes = []
+                for eye in self._eyes(gray,box):
+                    mapped_eye = mapped_box(eye,inverse,frame.shape)
+                    if mapped_eye is not None:
+                        eyes.append(mapped_eye[0])
+                results.append(FaceResult(mapped[0],tuple(eyes),'Unknown','Unknown',
+                                          'HOG Rotated',None,float(angle),mapped[1]))
+        return results
+
+    def alternative_faces(self, frame, gray=None, config=None, allow_single=False):
+        """Light support scan for glasses/pitch without repeating HOG or roll scans."""
+        if gray is None:
+            gray = detection_view(frame,self.method)[1]
+        config = config or self.config
+        raw = self.haar_alt.detectMultiScale(gray,scaleFactor=config.scale_factor,
+            minNeighbors=max(4,config.min_neighbors),minSize=config.min_size)
+        found = []
+        for x,y,w,h in raw:
+            box = tuple(map(int,(x,y,x+w,y+h)))
+            if not valid_face_box(box,gray.shape,config.min_size) or not face_texture(gray,box):
+                continue
+            eyes = self._eyes(gray,box)
+            if not eyes or (len(eyes)<2 and not allow_single and not self._video_pair_support(gray,box,eyes)):
+                continue
+            found.append(FaceResult(box,eyes,'Unknown','Unknown','Haar Alt2'))
+        return found
 
     def detect(self, frame, gray=None, pose_angles=None, small_faces=False, recover_eyes=True,
                primary_only=False):
@@ -366,6 +424,24 @@ class MaskDetector:
             accepted.append((box, source))
             eye_cache[box] = found_eyes
         candidates = accepted
+
+        # The alternative frontal cascade recovers glasses and moderate pitch
+        # that the default frontal model misses. This is a support pass only;
+        # an eye must agree in two independent eye cascades before acquisition.
+        if not primary_only:
+            for alternative in self.alternative_faces(frame,gray,config):
+                box,eyes = alternative.box,alternative.eyes
+                match = next((i for i,(other,_) in enumerate(candidates) if overlap(box,other)>.65),None)
+                if match is not None:
+                    other,source = candidates[match]
+                    ratio = (box[2]-box[0])*(box[3]-box[1])/max(1,(other[2]-other[0])*(other[3]-other[1]))
+                    if not .35 < ratio < .8:
+                        continue
+                if match is None:
+                    candidates.append((box,'Haar Alt2'))
+                else:
+                    candidates[match] = (box,source)
+                eye_cache[box] = eyes
 
         # Recover covered faces from validated head ROIs, never scene-wide eyes.
         recovery_eyes = {}

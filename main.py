@@ -1,4 +1,4 @@
-"""Local LBP/HOG face detection with mask/glasses estimates, images and datasets."""
+"""Local LBP/HOG face detection with mask/glasses support for webcam and video."""
 import argparse
 import math
 import os
@@ -37,10 +37,6 @@ def finite_float(value):
 
 
 def parse_args(argv=None):
-    root = Path(__file__).resolve().parent
-    dataset = root / "Dataset"
-    if not dataset.is_dir():
-        dataset = root / "ko sử dung" / "Dataset"
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", default="0")
     parser.add_argument("--method", choices=("lbp", "hog"), default="lbp")
@@ -59,20 +55,11 @@ def parse_args(argv=None):
     parser.add_argument('--redetect-interval',type=finite_float,default=.6,
                         help='Video full-frame reacquisition interval in seconds')
     parser.add_argument("--output", type=Path)
-    parser.add_argument("--faces-only", action="store_true", help="Disable mask/glasses analysis and Haar/eye support")
     parser.add_argument("--headless", action="store_true", help="Process without opening an OpenCV window")
-    parser.add_argument("--max-frames", type=positive, help="Stop after N video frames or dataset images")
-    parser.add_argument("--dataset", nargs="?", type=Path,
-                        const=dataset, help="Evaluate an image directory (default: ko sử dung/Dataset)")
-    parser.add_argument("--report", type=Path, help="New CSV path for --dataset")
-    parser.add_argument("--save-images", type=Path, help="Save annotated dataset images to this directory")
+    parser.add_argument("--max-frames", type=positive, help="Stop after N video frames")
     args = parser.parse_args(argv)
     if args.redetect_interval <= 0:
         parser.error('--redetect-interval must be > 0')
-    if (args.report or args.save_images) and args.dataset is None:
-        parser.error("--report and --save-images require --dataset")
-    if args.dataset is not None and args.output:
-        parser.error("Use --report/--save-images for a dataset, rather than --output")
     return args
 
 
@@ -151,8 +138,9 @@ def run(args):
     startup_at = time.perf_counter()
     try:
         import cv2
-        from detectors import DetectorConfig, load_detector, detect_faces
-        from utils import preprocess, draw_overlay, draw_webcam_stats, FPSMeter, VideoPlayback
+        from detectors import DetectorConfig
+        from utils import (preprocess, draw_overlay, draw_webcam_stats, FPSMeter,
+                           PreviewWindow, VideoPlayback)
         from helper import IMAGE_EXTENSIONS, read_image, write_image, VideoPaths
         from maskdetection import MaskDetector
     except ImportError as exc:
@@ -165,38 +153,32 @@ def run(args):
     status = 0
     first_frame_seconds = None
     playback = None
+    preview = None
     previous_cv_threads = None
     try:
         config = DetectorConfig(args.scale_factor, args.min_neighbors, tuple(args.min_size),
                                 args.upsample,args.hog_threshold,not args.frontal_only)
-        source = resolve_source(args.source) if args.dataset is None else None
+        source = resolve_source(args.source)
         is_camera = isinstance(source,int)
         is_image = isinstance(source,str) and Path(source).suffix.lower() in IMAGE_EXTENSIONS
         is_video = isinstance(source,str) and not is_image
-        if is_video:
+        if is_camera or is_video:
             # Decode, tracking and the detector run concurrently. Letting each
             # small OpenCV operation claim every core stalls the display thread.
             previous_cv_threads = cv2.getNumThreads()
             cv2.setNumThreads(min(2,max(1,previous_cv_threads)))
+        if is_video:
             config = replace(config,video_mode=True,video_detect_width=args.video_detect_width,
                              redetect_interval=args.redetect_interval)
-        analyzer = detector = None
-        if not (is_camera or is_video):
-            analyzer = None if args.faces_only else MaskDetector(args.method, config)
-            detector = (analyzer.face if analyzer else load_detector(args.method,
-                        Path(__file__).resolve().parent / "models" / "lbpcascade_frontalface.xml"))
-        if args.dataset is not None:
-            from evaluation import run_dataset
-            summary = run_dataset(args, detector, analyzer, config)
-            return 1 if summary.errors else 0
         if is_image:
+            analyzer = MaskDetector(args.method,config)
             output = args.output.expanduser().resolve() if args.output else None
             if output and (output == Path(source) or output.exists() or
                            not output.parent.is_dir() or output.suffix.lower() not in IMAGE_EXTENSIONS):
                 raise RuntimeError("Image output must be a new image path in an existing directory")
             frame, gray = preprocess(read_image(source), args.resize_width, args.method)
-            results = analyzer.detect(frame, gray) if analyzer else None
-            boxes = [r.box for r in results] if results is not None else detect_faces(gray, detector, args.method, config,frame=frame)
+            results = analyzer.detect(frame, gray)
+            boxes = [r.box for r in results]
             frame = draw_overlay(frame, boxes, args.method, None, results)
             print(f"Image faces: {len(boxes)}")
             for index, result in enumerate(results or [], 1):
@@ -205,8 +187,9 @@ def run(args):
                 write_image(output, frame)
                 print(f"Image output: {output}")
             if not args.headless:
-                cv2.imshow("Face Detection", frame)
-                cv2.waitKey(0)
+                preview = PreviewWindow("Face Detection", frame)
+                while preview.show(frame) and cv2.waitKey(50) < 0:
+                    pass
             return 0
         output = validate_output(args.output, source)
         video_paths = VideoPaths()
@@ -223,19 +206,22 @@ def run(args):
             playback = VideoPlayback(capture.get(cv2.CAP_PROP_FPS),capture.get(cv2.CAP_PROP_FRAME_COUNT),
                                      realtime=not args.headless,allow_drop=output is None)
         if is_camera or is_video:
-            from realtime import WebcamDetector, FaceOnlyAnalyzer, VideoDetector
+            from realtime import WebcamDetector, VideoDetector
             # Preview loads models on the worker after the first image.
             # Offline export analyzes synchronously on selected media frames.
-            factory = (lambda: FaceOnlyAnalyzer(args.method,config)) if args.faces_only else (
-                       lambda: MaskDetector(args.method,config))
+            factory = lambda: MaskDetector(args.method,config)
             if async_stream:
-                stream_detector = WebcamDetector(analyzer_factory=factory,method=args.method,
-                                                  faces_only=args.faces_only)
+                stream_detector = WebcamDetector(analyzer_factory=factory,method=args.method)
             else:
-                stream_detector = VideoDetector(factory,args.method,args.faces_only)
+                stream_detector = VideoDetector(factory,args.method)
         meter = FPSMeter()
+        warmup_frame = None
+        warming_video = is_video and async_stream
         while True:
-            if initial_frame is not None:
+            if warmup_frame is not None:
+                ret,frame = True,warmup_frame.copy()
+                playback.started = playback.clock()
+            elif initial_frame is not None:
                 ret,frame = True,initial_frame
                 initial_frame = None
             else:
@@ -247,6 +233,11 @@ def run(args):
                     print("Warning: webcam frame lost", file=sys.stderr)
                     status = 1
                 break
+            if warming_video and warmup_frame is None:
+                # Show frame zero immediately, then hold it while models start.
+                # Advancing here loses the only initial view of a pitched face
+                # before any tracker has a chance to learn its appearance.
+                warmup_frame = frame.copy()
             start = time.perf_counter()
             detection_frame = None
             raw_frame = frame
@@ -269,9 +260,12 @@ def run(args):
             else:
                 results = (stream_detector.process(frame,detection_frame) if is_video
                            else stream_detector.process(frame))
-            boxes = [r.box for r in results] if results is not None else detect_faces(gray, detector, args.method, config,frame=frame)
-            frame = draw_overlay(frame, boxes, args.method, meter.fps,
-                                 None if args.faces_only else results)
+            if warming_video and stream_detector.analyses:
+                warming_video = False
+                warmup_frame = None
+                playback.started = playback.clock()
+            boxes = [r.box for r in results]
+            frame = draw_overlay(frame, boxes, args.method, meter.fps,results)
             if is_camera or is_video:
                 stats = stream_detector.stats()
                 frame = draw_webcam_stats(frame,args.method,meter.fps or meter.average,
@@ -286,7 +280,10 @@ def run(args):
                 writer.write(frame)
             key = 0
             if not args.headless:
-                cv2.imshow("Face Detection", frame)
+                if preview is None:
+                    preview = PreviewWindow("Face Detection", frame)
+                if not preview.show(frame):
+                    break
                 key = playback.wait_key() if playback else cv2.waitKey(1) & 0xFF
             if first_frame_seconds is None:
                 first_frame_seconds = time.perf_counter()-startup_at
@@ -330,22 +327,21 @@ def run(args):
         average = f"{meter.average:.2f}" if meter and meter.average is not None else "N/A"
         face_average = f"{faces/count:.2f}" if count else "N/A"
         milliseconds = f"{processing/count*1000:.2f}" if count else "N/A"
-        if args.dataset is None:
-            print(f"Source: {args.source} | Method: {args.method}")
-            if meter:
-                if first_frame_seconds is not None:
-                    kind = 'webcam' if is_camera else 'video'
-                    print(f"First {kind} frame: {first_frame_seconds:.3f} s")
-                if playback:
-                    print(f"Video FPS: {playback.fps:.2f} | Skipped preview frames: {playback.skipped}")
-                    print(f"Video detection: width={config.video_detect_width}, reacquire={config.redetect_interval:.2f}s, fine_upsample={max(1,config.upsample) if args.method == 'hog' else 0}")
-                print(f"Config: resize={args.resize_width}, scale={args.scale_factor}, neighbors={args.min_neighbors}, min_size={args.min_size}, upsample={args.upsample}")
-                print(f"Frames: {count} | Faces/frame: {face_average} | Average FPS: {average} | Processing ms/frame: {milliseconds}")
-                if stream_detector:
-                    analyses = stream_detector.analyses
-                    scan_ms = stream_detector.analysis_seconds/max(1,analyses)*1000
-                    kind = 'Background' if async_stream else 'Sampled video'
-                    print(f"{kind} analyses: {analyses} | Analysis ms/update: {scan_ms:.2f}")
+        print(f"Source: {args.source} | Method: {args.method}")
+        if meter:
+            if first_frame_seconds is not None:
+                kind = 'webcam' if is_camera else 'video'
+                print(f"First {kind} frame: {first_frame_seconds:.3f} s")
+            if playback:
+                print(f"Video FPS: {playback.fps:.2f} | Skipped preview frames: {playback.skipped}")
+                print(f"Video detection: width={config.video_detect_width}, reacquire={config.redetect_interval:.2f}s, fine_upsample={max(1,config.upsample) if args.method == 'hog' else 0}")
+            print(f"Config: resize={args.resize_width}, scale={args.scale_factor}, neighbors={args.min_neighbors}, min_size={args.min_size}, upsample={args.upsample}")
+            print(f"Frames: {count} | Faces/frame: {face_average} | Average FPS: {average} | Processing ms/frame: {milliseconds}")
+            if stream_detector:
+                analyses = stream_detector.analyses
+                scan_ms = stream_detector.analysis_seconds/max(1,analyses)*1000
+                kind = 'Background' if async_stream else 'Sampled video'
+                print(f"{kind} analyses: {analyses} | Analysis ms/update: {scan_ms:.2f}")
     return status
 
 
@@ -377,7 +373,6 @@ def launch_app():
     panel.grid()
     method = tk.StringVar(value="lbp")
     source = tk.StringVar(value="0")
-    analyze = tk.BooleanVar(value=True)
     ttk.Label(panel, text="Chọn phương pháp", font=("Segoe UI", 13, "bold")).grid(
         row=0, column=0, columnspan=3, sticky="w", pady=(0,12))
     ttk.Radiobutton(panel, text="LBP", variable=method, value="lbp").grid(row=1,column=0,sticky="w")
@@ -393,27 +388,16 @@ def launch_app():
             source.set(path)
 
     ttk.Button(panel, text="Chọn file", command=browse).grid(row=3,column=2,padx=(8,0))
-    ttk.Checkbutton(panel, text="Phân tích khẩu trang/kính + hỗ trợ Haar và cặp mắt",
-                    variable=analyze).grid(row=4,column=0,columnspan=3,sticky="w",pady=(12,0))
-    ttk.Label(panel, text="Khẩu trang: khung xanh; không khẩu trang: khung cam.\n"
-              "Chưa xác định: khung vàng. Webcam/video có thông số góc trái.\n"
+    ttk.Label(panel, text="Khung cam đánh dấu khuôn mặt. Webcam/video có thông số góc trái.\n"
               "Nhấn q/Esc để quay lại; ảnh tĩnh: nhấn phím bất kỳ.").grid(
-                  row=5,column=0,columnspan=3,sticky="w",pady=12)
+                  row=4,column=0,columnspan=3,sticky="w",pady=12)
 
-    def start(dataset=False):
+    def start():
         value = source.get().strip()
-        if not value and not dataset:
+        if not value:
             messagebox.showerror("Thiếu nguồn", "Nhập chỉ số webcam hoặc chọn ảnh/video.", parent=root)
             return
         arguments = ["--source", value, "--method", method.get()]
-        if not analyze.get():
-            arguments.append("--faces-only")
-        if dataset:
-            from datetime import datetime
-            directory = Path(__file__).resolve().parent / "artifacts"
-            directory.mkdir(exist_ok=True)
-            report = directory / f"dataset_{datetime.now():%Y%m%d_%H%M%S_%f}.csv"
-            arguments.extend(["--dataset", "--report", str(report)])
         args = parse_args(arguments)
         errors = io.StringIO()
         root.withdraw()
@@ -427,13 +411,9 @@ def launch_app():
         if status:
             messagebox.showerror("Không chạy được", errors.getvalue() or
                 "Không thể mở nguồn hoặc detector. Kiểm tra môi trường cài đặt.", parent=root)
-        elif dataset:
-            messagebox.showinfo("Kết quả Dataset", f"Đã lưu các ảnh đã xử lý vào báo cáo:\n{report}", parent=root)
 
-    ttk.Button(panel, text="Bắt đầu", command=start).grid(row=6,column=0,columnspan=2,sticky="ew")
-    ttk.Button(panel, text="Thoát", command=root.destroy).grid(row=6,column=2,padx=(8,0))
-    ttk.Button(panel, text="Kiểm tra Dataset → báo cáo CSV", command=lambda: start(True)).grid(
-        row=7,column=0,columnspan=3,sticky="ew",pady=(10,0))
+    ttk.Button(panel, text="Bắt đầu", command=start).grid(row=5,column=0,columnspan=2,sticky="ew")
+    ttk.Button(panel, text="Thoát", command=root.destroy).grid(row=5,column=2,padx=(8,0))
     root.mainloop()
     return 0
 

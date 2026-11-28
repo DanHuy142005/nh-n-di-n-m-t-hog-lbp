@@ -35,6 +35,7 @@ class HOGTests(unittest.TestCase):
             with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                 parse_args(['--hog-threshold='+invalid])
 
+    @unittest.skipUnless((ARCHIVE_ROOT/'Dataset/withoutmask/without_mask_100_count_1.jpg').is_file(),'Optional archived fixture unavailable')
     def test_real_hog_matches_native_webcam_example(self):
         frame,_ = preprocess(read_image(ARCHIVE_ROOT/'Dataset/withoutmask/without_mask_100_count_1.jpg'),640,'hog')
         gray = cv2.cvtColor(frame,cv2.COLOR_BGR2GRAY)
@@ -59,6 +60,7 @@ class HOGTests(unittest.TestCase):
         self.assertEqual(boxes,[])
         np.testing.assert_array_equal(captured[0][0],cv2.cvtColor(frame,cv2.COLOR_BGR2RGB))
 
+    @unittest.skipUnless((ARCHIVE_ROOT/'Dataset/withoutmask/without_mask_100_count_1.jpg').is_file(),'Optional archived fixture unavailable')
     def test_sample_predict_keeps_inclusive_coordinates(self):
         frame,_ = preprocess(read_image(ARCHIVE_ROOT/'Dataset/withoutmask/without_mask_100_count_1.jpg'),640,'hog')
         rgb = cv2.cvtColor(frame,cv2.COLOR_BGR2RGB)
@@ -76,6 +78,7 @@ class HOGTests(unittest.TestCase):
             gray = cv2.cvtColor(frame,cv2.COLOR_BGR2GRAY)
             self.assertEqual(detect_faces(gray,self.detector,'hog',DetectorConfig(),frame=frame),[])
 
+    @unittest.skipUnless((ARCHIVE_ROOT/'HOG/thieves.svm').is_file(),'Optional archived fixture unavailable')
     def test_custom_svm_loads_from_vietnamese_directory(self):
         detector = ObjectDetector(loadPath=ARCHIVE_ROOT/'HOG/thieves.svm')
         rectangles,scores,indices = detector.run(np.zeros((200,200,3),np.uint8),0,0)
@@ -84,6 +87,7 @@ class HOGTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError,'not found'):
             ObjectDetector(loadPath=ROOT/'HOG/missing.svm')
 
+    @unittest.skipUnless((ARCHIVE_ROOT/'Dataset/withmask/with_mask_76_count_1.jpg').is_file(),'Optional archived fixture unavailable')
     def test_hog_is_used_on_first_live_scan_and_masks_remain_supported(self):
         analyzer = MaskDetector('hog',DetectorConfig())
         frame,_ = preprocess(read_image(ARCHIVE_ROOT/'Dataset/withoutmask/without_mask_100_count_1.jpg'),640,'hog')
@@ -95,10 +99,11 @@ class HOGTests(unittest.TestCase):
         results = LiveMaskDetector(analyzer).detect(masked)
         self.assertTrue(any(result.mask == 'Mask' for result in results))
 
-    def test_hog_image_cli_and_pure_video_roundtrip(self):
-        with contextlib.redirect_stdout(io.StringIO()):
-            self.assertEqual(main(['--method','hog','--source',str(ARCHIVE_ROOT/'Dataset/withoutmask/without_mask_100_count_1.jpg'),
-                                   '--headless','--faces-only']),0)
+    def test_hog_image_cli_and_video_roundtrip(self):
+        if (ARCHIVE_ROOT/'Dataset/withoutmask/without_mask_100_count_1.jpg').is_file():
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(main(['--method','hog','--source',str(ARCHIVE_ROOT/'Dataset/withoutmask/without_mask_100_count_1.jpg'),
+                                       '--headless']),0)
         with tempfile.TemporaryDirectory() as tmp:
             source,output = Path(tmp)/'source.avi',Path(tmp)/'output.avi'
             writer = cv2.VideoWriter(str(source),cv2.VideoWriter_fourcc(*'MJPG'),12,(160,120))
@@ -107,7 +112,7 @@ class HOGTests(unittest.TestCase):
             writer.release()
             with contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(main(['--method','hog','--source',str(source),'--output',str(output),
-                                       '--resize-width','160','--headless','--faces-only']),0)
+                                       '--resize-width','160','--headless']),0)
             capture = cv2.VideoCapture(str(output))
             try:
                 self.assertEqual(round(capture.get(cv2.CAP_PROP_FRAME_COUNT)),3)
@@ -115,6 +120,7 @@ class HOGTests(unittest.TestCase):
             finally:
                 capture.release()
 
+    @unittest.skipUnless((ARCHIVE_ROOT/'HOG/opencv_webcam_face_detection.py').is_file(),'Optional archived fixture unavailable')
     def test_sample_launcher_is_safe_to_import_and_routes_to_hog(self):
         spec = importlib.util.spec_from_file_location('hog_sample',ARCHIVE_ROOT/'HOG/opencv_webcam_face_detection.py')
         module = importlib.util.module_from_spec(spec)

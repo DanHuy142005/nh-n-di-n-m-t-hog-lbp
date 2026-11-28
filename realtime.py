@@ -12,7 +12,8 @@ import time
 
 import cv2
 import numpy as np
-from detectors import valid_face_box, face_texture, suppress_boxes, aligned_face, LBP_ANGLES, detection_view
+from detectors import (valid_face_box, face_texture, aligned_face,
+                       LBP_ANGLES, detection_view, filter_face_eyes, eye_pair_in_face)
 
 from maskdetection import (FaceResult, glasses_detection, overlap,
                            oronasal_eye_region_comparison)
@@ -57,6 +58,35 @@ def plausible_pairs(eyes):
     return sorted(pairs, key=lambda pair: abs(pair[0][1]+pair[0][3]-pair[1][1]-pair[1][3]))
 
 
+def deduplicate_faces(results):
+    """A weak hat/cheek box cannot become a second face beside verified eyes."""
+    identified = {}
+    unassigned = []
+    for result in results:
+        if result.track_id is None:
+            unassigned.append(result)
+            continue
+        quality = lambda r:(not r.from_tracking and not r.source.startswith('Tracked '),bool(r.eyes),len(r.eyes))
+        old = identified.get(result.track_id)
+        if old is None or quality(result)>quality(old):
+            identified[result.track_id] = result
+    results = unassigned+list(identified.values())
+    kept = []
+    for result in sorted(results,key=lambda r:(bool(r.eyes),r.source!='Eyes',len(r.eyes)),reverse=True):
+        a,b,c,d=result.box
+        duplicate = False
+        for other in kept:
+            score=overlap(result.box,other.box)
+            x,y,right,bottom=other.box
+            same_head=(score>.2 and abs((a+c-x-right)/2)<.6*max(c-a,right-x) and
+                       abs((b+d-y-bottom)/2)<.75*max(d-b,bottom-y))
+            if score>.65 or (not result.eyes and other.eyes and same_head):
+                duplicate=True
+                break
+        if not duplicate:kept.append(result)
+    return kept
+
+
 def live_mask_comparison(face):
     """Use visible upper-face skin instead of treating webcam hair as skin.
 
@@ -94,6 +124,223 @@ def live_mask_comparison(face):
     return fallback
 
 
+@dataclass
+class _PoseMemory:
+    result: FaceResult
+    frame: np.ndarray
+    updated_at: float
+    verified_at: float
+    histogram: np.ndarray
+    tracker: object = None
+
+
+class PoseRecovery:
+    """Local classical tracking for a verified face temporarily outside model poses."""
+
+    def __init__(self):
+        self.memories = []
+        self.next_id = 1
+
+    @staticmethod
+    def _histogram(frame, box):
+        a,b,c,d = box
+        w,h = c-a,d-b
+        # Mouth coverings may change while the same person remains visible.
+        a,b,c,d = clip_box((a+.15*w,b+.12*h,c-.15*w,b+.55*h),frame.shape)
+        if c-a<4 or d-b<4:
+            return None
+        hsv = cv2.cvtColor(frame[b:d,a:c],cv2.COLOR_BGR2HSV)
+        histogram = cv2.calcHist([hsv],[0,1],None,[16,16],[0,180,0,256])
+        return cv2.normalize(histogram,None,1,0,cv2.NORM_L1)
+
+    def _reacquire(self, frame, view, memory, analyzer):
+        """Recheck only a remembered head, at original analysis resolution."""
+        if not callable(getattr(type(analyzer),'alternative_faces',None)):
+            return None
+        a,b,c,d = memory.result.box
+        w,h = c-a,d-b
+        region = clip_box((a-.7*w,b-.5*h,c+.7*w,d+.6*h),view.shape)
+        sx,sy = frame.shape[1]/view.shape[1],frame.shape[0]/view.shape[0]
+        x,y,right,bottom = clip_box((region[0]*sx,region[1]*sy,region[2]*sx,region[3]*sy),frame.shape)
+        crop = frame[y:bottom,x:right]
+        if not crop.size:
+            return None
+        factor = min(2.,max(1.,240/crop.shape[1]))
+        enlarged = cv2.resize(crop,None,fx=factor,fy=factor) if factor>1 else crop
+        candidates = analyzer.alternative_faces(enlarged,allow_single=True)
+        best = None
+        for result in candidates:
+            mapped = scale_results([result],enlarged.shape,crop.shape)[0]
+            def restore(box):
+                return tuple(round(v) for v in ((box[0]+x)/sx,(box[1]+y)/sy,
+                                               (box[2]+x)/sx,(box[3]+y)/sy))
+            box = restore(mapped.box)
+            ratio = (box[2]-box[0])*(box[3]-box[1])/(w*h)
+            histogram = self._histogram(view,box)
+            distance = (cv2.compareHist(memory.histogram,histogram,cv2.HISTCMP_BHATTACHARYYA)
+                        if histogram is not None else 1.)
+            if .5<ratio<1.8 and overlap(box,memory.result.box)>.2 and distance<.5:
+                score = overlap(box,memory.result.box)-distance
+                found = replace(memory.result,box=box,eyes=tuple(restore(e) for e in mapped.eyes),
+                                source='Haar Alt2',quad=(),angle=0.,from_tracking=False)
+                if best is None or score>best[0]:
+                    best = (score,found)
+        return best[1] if best else None
+
+    def process(self, frame, results, analyzer, now):
+        if not self.memories and not results:
+            return results
+        scale = min(1.,640/frame.shape[1])
+        view = cv2.resize(frame,(round(frame.shape[1]*scale),round(frame.shape[0]*scale))) if scale<1 else frame.copy()
+        gray = cv2.equalizeHist(cv2.cvtColor(view,cv2.COLOR_BGR2GRAY))
+        measurements = scale_results(results,frame.shape,view.shape)
+        valid_measurements = []
+        for result in measurements:
+            reject = False
+            if not result.from_tracking and len(result.eyes)<2:
+                histogram = self._histogram(view,result.box)
+                for memory in self.memories:
+                    if overlap(result.box,memory.result.box)>.2 and histogram is not None and (
+                        cv2.compareHist(memory.histogram,histogram,cv2.HISTCMP_BHATTACHARYYA)>.4):
+                        reject=True
+                        break
+            if not reject:valid_measurements.append(result)
+        filtered_measurements = len(valid_measurements)!=len(measurements)
+        measurements = valid_measurements
+        used = set()
+        retained = []
+        recovered = []
+        changed = filtered_measurements
+        rejected = set()
+        for memory in self.memories:
+            native = []
+            a,b,c,d = memory.result.box
+            for i,r in enumerate(measurements):
+                if i in used or r.from_tracking or r.source.startswith('Tracked ') or not r.eyes:
+                    continue
+                x,y,right,bottom = r.box
+                score = overlap(r.box,memory.result.box)
+                near = ((score>.12 or memory.tracker is not None) and
+                        abs((a+c-x-right)/2)<1.25*max(c-a,right-x) and
+                        abs((b+d-y-bottom)/2)<.65*max(d-b,bottom-y))
+                histogram = self._histogram(view,r.box) if near else None
+                if near and histogram is not None and cv2.compareHist(
+                        memory.histogram,histogram,cv2.HISTCMP_BHATTACHARYYA)<.5:
+                    native.append((score,i))
+            match = max(native,default=(0,None))[1]
+            if match is None:
+                match = next((i for i,r in enumerate(measurements) if i not in used and
+                              r.track_id==memory.result.track_id),None)
+            if match is None:
+                match = next((i for i,r in enumerate(measurements) if i not in used and
+                              overlap(r.box,memory.result.box)>.45),None)
+            measured = measurements[match] if match is not None else None
+            if measured is not None:
+                measured = replace(measured,track_id=memory.result.track_id)
+                measurements[match] = measured
+            if measured is not None and not measured.eyes:
+                w,h = measured.box[2]-measured.box[0],measured.box[3]-measured.box[1]
+                pw,ph = memory.result.box[2]-memory.result.box[0],memory.result.box[3]-memory.result.box[1]
+                if w*h>1.8*pw*ph:
+                    # A larger hat/scarf proposal is not a new face scale.
+                    measurements[match] = replace(memory.result,from_tracking=True)
+                    changed = True
+                    measured = measurements[match]
+            if measured is not None and not measured.from_tracking and not measured.source.startswith('Tracked '):
+                used.add(match)
+                histogram = self._histogram(view,measured.box)
+                if histogram is not None:
+                    retained.append(_PoseMemory(measured,view,now,now,histogram))
+                continue
+            if measured is not None and memory.tracker is None:
+                w,h = memory.result.box[2]-memory.result.box[0],memory.result.box[3]-memory.result.box[1]
+                center = (np.float32(measured.quad).mean(axis=0) if measured.quad else
+                          np.array([(measured.box[0]+measured.box[2])/2,(measured.box[1]+measured.box[3])/2]))
+                a,b = round(float(center[0])-w/2),round(float(center[1])-h/2)
+                position = clip_box((a,b,a+w,b+h),view.shape)
+                histogram = self._histogram(view,position)
+                if histogram is not None and cv2.compareHist(memory.histogram,histogram,cv2.HISTCMP_BHATTACHARYYA)<=.5:
+                    used.add(match)
+                    memory.result = replace(measured,box=position,quad=(),angle=0.)
+                    memory.frame,memory.updated_at = view,now
+                    if measured.eyes:
+                        memory.verified_at = now
+                    retained.append(memory)
+                    continue
+                # The flow/eye ROI has drifted. Recover from the last verified
+                # image instead of throwing away the only useful face memory.
+                rejected.add(match)
+                changed = True
+            if now-memory.verified_at>6.:
+                continue
+            box = None
+            try:
+                if memory.tracker is None:
+                    a,b,c,d = memory.result.box
+                    params = cv2.TrackerMIL_Params()
+                    params.samplerInitMaxNegNum = 32
+                    params.samplerTrackMaxNegNum = 32
+                    params.samplerTrackMaxPosNum = 200
+                    memory.tracker = cv2.TrackerMIL_create(params)
+                    memory.tracker.init(memory.frame,(a,b,c-a,d-b))
+                ok,(a,b,w,h) = memory.tracker.update(view)
+                if ok and now-memory.verified_at<=2.5:
+                    box = clip_box((a,b,a+w,b+h),view.shape)
+            except cv2.error:
+                memory.tracker = None
+            histogram = self._histogram(view,box) if box else None
+            colour_distance = (cv2.compareHist(memory.histogram,histogram,cv2.HISTCMP_BHATTACHARYYA)
+                               if histogram is not None else 1.)
+            eyes = analyzer._eyes(gray,box) if box and colour_distance<=.5 and valid_face_box(box,view.shape,(20,20)) else ()
+            valid = box is not None and colour_distance<=.5 and valid_face_box(box,view.shape,(20,20))
+            valid &= bool(eyes) or now-memory.verified_at<=(2.5 if colour_distance<.25 else 1.25)
+            local = None if valid else self._reacquire(frame,view,memory,analyzer)
+            if local is not None:
+                box,eyes = local.box,local.eyes
+                memory.tracker = None
+                memory.histogram = self._histogram(view,box)
+                valid = True
+            if not valid:
+                # Keep identity briefly for reassociation, without drawing a
+                # stale box or learning from the background.
+                retained.append(memory)
+                if match is not None:
+                    rejected.add(match)
+                    changed = True
+                continue
+            if eyes:
+                memory.verified_at = now
+            # MIL keeps its initialized size. A single verified eye can retain
+            # a pitched/profile head; no scene-wide eye scan creates new faces.
+            source = memory.result.source.removeprefix('Tracked ')
+            result = replace(memory.result,box=box,eyes=eyes,source='Tracked '+source,
+                             quad=((box[0],box[1]),(box[2],box[1]),(box[2],box[3]),(box[0],box[3])),
+                             angle=0.,from_tracking=False)
+            memory.result,memory.frame,memory.updated_at = result,view,now
+            retained.append(memory)
+            recovered.append(result)
+            changed = True
+            if match is not None:
+                used.add(match)
+                measurements[match] = result
+                rejected.discard(match)
+                recovered.pop()
+        for i,result in enumerate(measurements):
+            if i in used or i in rejected or result.from_tracking or result.source.startswith('Tracked '):
+                continue
+            histogram = self._histogram(view,result.box)
+            if histogram is not None:
+                result = replace(result,track_id=self.next_id)
+                self.next_id += 1
+                measurements[i] = result
+                retained.append(_PoseMemory(result,view,now,now,histogram))
+        self.memories = retained[:12]
+        return scale_results([r for i,r in enumerate(measurements) if i not in rejected]+recovered,
+                             view.shape,frame.shape) if changed else [
+                                 replace(original,track_id=measured.track_id)
+                                 for original,measured in zip(results,measurements)]
+
+
 class LiveMaskDetector:
     """Refresh known faces from their eyes even when a mask defeats LBP/Haar."""
 
@@ -110,6 +357,7 @@ class LiveMaskDetector:
         self.video_pose_step = 0
         self.last_support_scan = None
         self.primary_only_scan = False
+        self.pose_recovery = PoseRecovery()
 
     def set_tracks(self, results):
         """Use current visually tracked positions for the next local eye search."""
@@ -120,12 +368,14 @@ class LiveMaskDetector:
         if region is None:
             return []
         # Only eye searches inside a head ROI are permitted.
-        if not valid_face_box(clip_box(region,gray.shape),gray.shape) or not face_texture(gray,clip_box(region,gray.shape)):
-            return []
         x1,y1,x2,y2 = clip_box(region,gray.shape)
+        # A cropped eye band is wider than a complete head; the face aspect
+        # ratio gate must not reject the search region of a verified track.
+        if x2-x1 < 24 or y2-y1 < 12 or not face_texture(gray,(x1,y1,x2,y2)):
+            return []
         roi = gray[y1:y2,x1:x2]
         minimum = max(10, round(expected_width*.08)) if expected_width else max(12,round(width*.02))
-        maximum = max(minimum+1,round(expected_width*.38)) if expected_width else max(30,round(width*.19))
+        maximum = max(minimum+1,round(expected_width*.30)) if expected_width else max(30,round(width*.19))
         video = bool(getattr(getattr(self.analyzer,'config',None),'video_mode',False))
         factor = 1.
         if video:
@@ -139,7 +389,7 @@ class LiveMaskDetector:
             minimum = round(max(6,(expected_width or 100)*.025)*factor)
             maximum = round(max(20,min(60,(expected_width or 100)*.3))*factor)
         eyes = []
-        for cascade,neighbors in ((self.analyzer.eye,2), (self.analyzer.plain_eye,3)):
+        for cascade,neighbors in ((self.analyzer.eye,3), (self.analyzer.plain_eye,3)):
             raw = cascade.detectMultiScale(roi,scaleFactor=1.12,minNeighbors=neighbors,
                 minSize=(minimum,minimum),maxSize=(maximum,maximum))
             for x,y,w,h in sorted(raw,key=lambda b:int(b[2])*int(b[3]),reverse=True):
@@ -152,6 +402,7 @@ class LiveMaskDetector:
         return plausible_pairs(eyes)
 
     def _result(self, frame, box, eyes, source, angle=0.0, quad=()):
+        eyes = filter_face_eyes(eyes,box,quad)
         if source.startswith("LBP Profile"):
             return FaceResult(box,tuple(eyes),"Unknown","Unknown",source,None,angle,quad)
         x1,y1,x2,y2 = box
@@ -171,14 +422,15 @@ class LiveMaskDetector:
         width = self.analyzer.config.video_detect_width if fine else 640
         scale = min(1.,width/frame.shape[1]) if width else 1.
         small = cv2.resize(frame,(round(frame.shape[1]*scale),round(frame.shape[0]*scale))) if scale < 1 else frame
-        found = self.analyzer.detect(small,pose_angles=(0,),small_faces=fine,
-                                   recover_eyes=False,primary_only=True)
-        if self.last_support_scan is None and found:
-            self.last_support_scan = now
-        support = not found or self.last_support_scan is None or now-self.last_support_scan >= max(1.8,period*3)
+        support = self.last_support_scan is None or now-self.last_support_scan >= max(1.8,period*3)
+        # A support scan already includes the primary detector. Avoid running
+        # the same multiscale HOG/LBP pass twice on this frame.
+        found = [] if support else self.analyzer.detect(small,pose_angles=(0,),small_faces=fine,
+                                                       recover_eyes=False,primary_only=True)
+        support = support or not found
         self.primary_only_scan = not support
         angles = (0,)
-        if support and self.analyzer.method == 'lbp' and self.analyzer.config.enable_profile:
+        if support and self.analyzer.method == 'lbp' and self.analyzer.config.enable_profile and self.last_support_scan is not None:
             # A slow fine scan must not starve the existing roll/profile passes.
             # Advance on actual global scans, not on unrelated ROI updates.
             angles = ((0,15,-15),(0,30,-30),(0,45,-45))[self.video_pose_step % 3]
@@ -186,12 +438,26 @@ class LiveMaskDetector:
         if support:
             self.last_support_scan = now
             found = self.analyzer.detect(small,pose_angles=angles,small_faces=fine,recover_eyes=False)
+        missing = len(found)<len(self.pose_recovery.memories)
+        if callable(getattr(type(self.analyzer),'alternative_faces',None)) and not support and (fine or missing):
+            # A cheap independent support pass must not wait for the slower
+            # global roll schedule when an already known person turns away.
+            alternatives = self.analyzer.alternative_faces(small)
+            for alternative in alternatives:
+                if not any(overlap(alternative.box,r.box)>.65 for r in found):
+                    found.append(alternative)
+        completed = self.clock()
+        if support:
+            self.last_support_scan = completed
+        self.last_face_scan = completed
+        if fine:
+            self.last_fine_scan = completed
         for result in scale_results(found,small.shape,frame.shape):
             index = next((i for i,r in enumerate(results) if overlap(result.box,r.box)>.4),None)
             detected = self._result(frame,result.box,result.eyes,result.source,result.angle,result.quad)
             if index is None:
                 results.append(detected)
-            elif result.source == 'HOG' or results[index].source.startswith(('LBP Profile','LBP Rotated')):
+            elif not result.from_tracking:
                 results[index] = detected
         return results
 
@@ -213,7 +479,7 @@ class LiveMaskDetector:
         for known_index,previous in enumerate(known_faces):
             x1,y1,x2,y2 = previous.box
             w,h = x2-x1,y2-y1
-            region = (x1-w*.3,y1-h*.2,x2+w*.3,y1+h*.72)
+            region = (x1-w*.12,y1-h*.08,x2+w*.12,y1+h*.62)
             if lbp_poses and (previous.source.startswith(("LBP Profile","LBP Rotated")) or
                               (video and abs(previous.angle)>8)):
                 # A side view may have only one visible eye. Refresh it with
@@ -225,7 +491,8 @@ class LiveMaskDetector:
                     found = self.analyzer.profile_faces(frame,gray,region,angles=pose_angles)
                 results.extend(found)
                 continue
-            pairs = self._find_eyes(gray,region,w)
+            pairs = [pair for pair in self._find_eyes(gray,region,w)
+                     if eye_pair_in_face(pair,previous.box)]
             if not pairs:
                 if lbp_poses and (not video or known_index == self.pose_step % max(1,len(known_faces))):
                     region = (x1-w*.3,y1-h*.3,x2+w*.3,y2+h*.3)
@@ -235,27 +502,49 @@ class LiveMaskDetector:
                 face_from_eyes(eyes,gray.shape),previous.box)))
             box = face_from_eyes(pair,gray.shape)
             if overlap(box,previous.box) > .25:
-                if video:
-                    # Flow already places the current head. A tiny eye pair
-                    # must not shrink a valid native box into an eye/nose box.
-                    results.append(self._result(frame,previous.box,pair,previous.source,
-                                                previous.angle,previous.quad))
-                else:
-                    results.append(self._result(frame,box,pair,"Eyes"))
+                # Eye positions update attributes; flow/native detections own
+                # head size, so every refresh cannot shrink or inflate it.
+                results.append(replace(self._result(frame,previous.box,pair,previous.source,
+                                                   previous.angle,previous.quad),from_tracking=True,
+                                       track_id=previous.track_id))
 
         now = self.clock()
-        interval = (.40 if results else .16) if video else (.90 if results else .20)
+        interval = (.40 if results else .16) if video else (.35 if results else .20)
         if now-self.last_scan >= interval:
             self.last_scan = now
             if video and (not results or now-self.last_face_scan >= self.analyzer.config.redetect_interval or len(results)<len(known_faces)):
                 # Native multiscale detection first: don't scan enlarged skin
                 # components for eyes when these faces are already supported.
                 results = self._video_scan(frame,gray,results,pose_angles,now)
+            if not video and (not results or now-self.last_face_scan >= .85 or len(results)<len(known_faces)):
+                self.last_face_scan = now
+                # Keep native face geometry. Downsizing to 400px and replacing
+                # it with eye-gap estimates lost glasses and the second person.
+                detected_faces = (self.analyzer.detect(frame,pose_angles=pose_angles) if lbp_poses
+                                  else self.analyzer.detect(frame))
+                if not detected_faces and width > 400:
+                    # Cascade pyramids can miss a face at one sampling scale.
+                    # Retain the old 400px view as a bounded miss-only fallback.
+                    small = cv2.resize(frame,(400,round(height*400/width)))
+                    fallback = self.analyzer.detect(small,pose_angles=(0,))
+                    detected_faces = scale_results(fallback,small.shape,frame.shape)
+                if self.analyzer.method == 'hog' and not any(r.source == 'HOG' for r in detected_faces):
+                    detected_faces.extend(self.analyzer.enhanced_hog_faces(frame))
+                if self.analyzer.method == 'hog' and not detected_faces:
+                    preferred = tuple(dict.fromkeys(r.angle for r in known_faces
+                                      if r.source == 'HOG Rotated' and r.angle))
+                    detected_faces = self.analyzer.rotated_hog_faces(frame,preferred or pose_angles)
+                for result in detected_faces:
+                    match = next((i for i,r in enumerate(results) if overlap(result.box,r.box) > .4),None)
+                    if match is None:
+                        results.append(self._result(frame,result.box,result.eyes,result.source,result.angle,result.quad))
+                    elif result.source != 'Eyes':
+                        results[match] = self._result(frame,result.box,result.eyes,result.source,result.angle,result.quad)
             # Mask recovery remains bounded to head proposals, including a
             # person who starts with a mask already on.
             regions = (self.analyzer.face_regions(frame,gray) if self.analyzer is not None and
                        not (video and self.primary_only_scan) else [])
-            regions = [region for region in regions if not video or
+            regions = [region for region in regions if
                        not any(overlap(region,r.box)>.7 for r in results)]
             for pair in [pair for region in regions
                          for pair in self._find_eyes(gray,region,region[2]-region[0],new_heads=video)]:
@@ -264,35 +553,10 @@ class LiveMaskDetector:
                     continue
                 matching = next((i for i,r in enumerate(results) if overlap(box,r.box) > .4),None)
                 if matching is None:
+                    if not video and not self.analyzer._video_pair_support(gray,box,pair):
+                        continue
                     results.append(self._result(frame,box,pair,"Eyes"))
-                elif len(results[matching].eyes) < 2:
-                    results[matching] = self._result(frame,box,pair,"Eyes")
-            if not video and not known_faces and results and getattr(self.analyzer,"method","lbp") != "hog":
-                self.last_face_scan = now
-            # Restrict cascade work to a smaller copy; retain full-resolution
-            # eyes so a masked person farther from the camera can be acquired.
-            if not video and (not results or now-self.last_face_scan >= 2.5):
-                self.last_face_scan = now
-                scale = min(1.0,400/width)
-                small = cv2.resize(frame,(round(width*scale),round(height*scale))) if scale < 1 else frame
-                detected_faces = (self.analyzer.detect(small,pose_angles=pose_angles) if lbp_poses
-                                  else self.analyzer.detect(small))
-                for result in detected_faces:
-                    box = clip_box(tuple(v/scale for v in result.box),frame.shape)
-                    eyes = tuple(clip_box(tuple(v/scale for v in eye),frame.shape) for eye in result.eyes)
-                    quad = tuple(tuple(v/scale for v in point) for point in result.quad)
-                    matching = next((i for i,other in enumerate(results) if overlap(box,other.box) > .4),None)
-                    returning_frontal = (matching is not None and
-                        results[matching].source.startswith(("LBP Profile","LBP Rotated")) and
-                        not result.source.startswith(("LBP Profile","LBP Rotated")))
-                    if matching is None or result.source == "HOG" or returning_frontal:
-                        if len(eyes) == 2 and not result.source.startswith(("LBP Profile","LBP Rotated")):
-                            box = face_from_eyes(eyes,gray.shape)
-                        detected = self._result(frame,box,eyes,result.source,result.angle,quad)
-                        if matching is None:
-                            results.append(detected)
-                        else:
-                            results[matching] = detected
+        results = self.pose_recovery.process(frame,deduplicate_faces(results),self.analyzer,now)
         # A newly acquired box must have a genuine two-eye arrangement or
         # trusted frontal-face support. Reject invalid and duplicate proposals.
         filtered = []
@@ -302,8 +566,7 @@ class LiveMaskDetector:
             if result.source == "Eyes" and len(result.eyes) != 2:
                 continue
             filtered.append(result)
-        keep = suppress_boxes([r.box for r in filtered])
-        results = [r for r in filtered if r.box in keep]
+        results = deduplicate_faces(filtered)
         stable = []
         histories = []
         for result in results:
@@ -334,6 +597,9 @@ class _FaceTrack:
     visible_at: float
     seeded_at: float
     velocity: tuple = (0.,0.)
+    anchor_area: float = 0.0
+    identity_template: object = None
+    identity_at: float = 0.0
 
 
 class FlowTracker:
@@ -344,9 +610,10 @@ class FlowTracker:
     Templates cover the upper face, so covering the mouth does not erase them.
     """
 
-    def __init__(self, max_age=.65, preserve_rotation=False):
+    def __init__(self, max_age=.65, preserve_rotation=False, guard_drift=False):
         self.max_age = max_age
         self.preserve_rotation = preserve_rotation
+        self.guard_drift = guard_drift
         self.gray = None
         self.tracks = []
         self.timestamp = 0.0
@@ -369,11 +636,53 @@ class FlowTracker:
         return patch
 
     @classmethod
-    def _features(cls, gray, box):
-        a,b,c,d = cls._upper_box(box,gray.shape)
+    def _features(cls, gray, box, quad=()):
+        a,b,c,d = box
+        points = np.float32(quad or ((a,b),(c,b),(c,d),(a,d)))
+        u,v = points[1]-points[0],points[3]-points[0]
+        # Keep points on the face, including nose/cheeks when eyes disappear.
+        # A rotated enclosing rectangle also contains background and clothes.
+        polygon = np.float32([points[0]+x*u+y*v for x,y in
+                             ((.2,.15),(.8,.15),(.85,.65),(.65,.82),(.35,.82),(.15,.65))])
         mask = np.zeros(gray.shape,np.uint8)
-        mask[b:d,a:c] = 255
+        cv2.fillConvexPoly(mask,np.rint(polygon).astype(np.int32),255)
         return cv2.goodFeaturesToTrack(gray,50,.01,4,mask=mask)
+
+    @staticmethod
+    def _identity_patch(gray, result):
+        """Fixed upper-face reference, normalized for the actual head rotation."""
+        a,b,c,d = result.box
+        points = np.float32(result.quad or ((a,b),(c,b),(c,d),(a,d)))
+        u,v = points[1]-points[0],points[3]-points[0]
+        region = np.float32([points[0]+x*u+y*v for x,y in
+                            ((.12,.10),(.88,.10),(.88,.56),(.12,.56))])
+        matrix = cv2.getPerspectiveTransform(region,np.float32([[0,0],[95,0],[95,63],[0,63]]))
+        patch = cv2.warpPerspective(gray,matrix,(96,64),borderMode=cv2.BORDER_REPLICATE)
+        return cv2.GaussianBlur(patch,(3,3),0)
+
+    @classmethod
+    def _identity_score(cls, gray, result, template):
+        if template is None or template.std() < 2:
+            return 0.0
+        patch = cls._identity_patch(gray,result)
+        if patch.std() < 2:
+            return 0.0
+        score = float(cv2.matchTemplate(patch,template,cv2.TM_CCOEFF_NORMED)[0,0])
+        if score>=.75:
+            return score
+        # Glasses/reflections and pitch can change one part of a real face.
+        # Require agreement in two substantial quadrants, rather than letting
+        # a single bright lens erase the whole upper-face match.
+        parts = []
+        for y in (0,32):
+            for x in (0,48):
+                a,b = patch[y:y+32,x:x+48],template[y:y+32,x:x+48]
+                if a.std() >= 5 and b.std() >= 5:
+                    parts.append(float(cv2.matchTemplate(a,b,cv2.TM_CCOEFF_NORMED)[0,0]))
+        parts.sort(reverse=True)
+        if len(parts)>=2 and parts[1]>=.55:
+            score = max(score,.9*(parts[0]+parts[1])/2)
+        return score
 
     def _seed(self, gray, result, now):
         if self.preserve_rotation and not result.quad:
@@ -382,7 +691,11 @@ class FlowTracker:
         template = self._patch(gray,result.box)
         if template is None or template.std() < 2:
             return None
-        return _FaceTrack(result,self._features(gray,result.box),template,now,now)
+        area = (abs(cv2.contourArea(np.float32(result.quad))) if result.quad else
+                (result.box[2]-result.box[0])*(result.box[3]-result.box[1]))
+        identity = self._identity_patch(gray,result)
+        return _FaceTrack(result,self._features(gray,result.box,result.quad),template,now,now,
+                          anchor_area=area,identity_template=identity,identity_at=now)
 
     def reset(self, frame, results, timestamp):
         self.gray = cv2.cvtColor(frame,cv2.COLOR_BGR2GRAY) if frame.ndim==3 else frame
@@ -453,14 +766,34 @@ class FlowTracker:
             if affine is not None and inliers.mean() >= .6:
                 scale = np.linalg.norm(affine[0,:2])
                 if .85 < scale < 1.18:
+                    # Pitch/yaw changes the spacing of facial features. It must
+                    # not compound into a large zoom between real detections.
+                    current_area = (abs(cv2.contourArea(np.float32(track.result.quad))) if track.result.quad else
+                                    face_w*face_h)
+                    low,high = .99,1.01
+                    if track.anchor_area and current_area > 0:
+                        low = max(low,np.sqrt(.85*track.anchor_area/current_area))
+                        high = min(high,np.sqrt(1.15*track.anchor_area/current_area))
+                    target_scale = float(np.clip(scale,min(low,high),max(low,high)))
+                    rotation = affine[:,:2]/scale
+                    affine[:,:2] = rotation*target_scale
+                    affine[:,2] = np.median(new-old @ affine[:,:2].T,axis=0)
                     matrix = affine
-        return self._move(track.result,matrix,gray.shape),forward[valid]
+        result = self._move(track.result,matrix,gray.shape)
+        area = (abs(cv2.contourArea(np.float32(result.quad))) if result.quad else
+                (result.box[2]-result.box[0])*(result.box[3]-result.box[1]))
+        if track.anchor_area and not .55 <= area/track.anchor_area <= 1.8:
+            return None,None
+        return result,forward[valid]
 
-    def _score(self, gray, result, template):
+    def _score(self, gray, result, template, identity_template=None):
         patch = self._patch(gray,result.box)
         if patch is None or patch.std() < 1.5:
             return 0.0
-        return float(cv2.matchTemplate(patch,template,cv2.TM_CCOEFF_NORMED)[0,0])
+        score = float(cv2.matchTemplate(patch,template,cv2.TM_CCOEFF_NORMED)[0,0])
+        if identity_template is not None and score<.75:
+            score = max(score,self._identity_score(gray,result,identity_template))
+        return score
 
     def _locate(self, gray, track):
         """Recover locally from a blink, a dropped feature set or slight blur."""
@@ -516,14 +849,27 @@ class FlowTracker:
         retained = []
         for track in self.tracks:
             candidate,points = self._flow(track,gray)
-            score = self._score(gray,candidate or track.result,track.template)
-            if candidate is None or score < .52:
+            score = self._score(gray,candidate or track.result,track.template,track.identity_template)
+            # A nod changes the face relative to the frontal reference. Verify
+            # gradual change against the preceding frame as well, but only
+            # while the same forward/backward-checked features remain alive.
+            continuity = False
+            if score<.52 and candidate is not None and points is not None and len(points)>=12 and now-track.identity_at<=1.25:
+                previous = self._identity_patch(self.gray,track.result)
+                continuity = self._identity_score(gray,candidate,previous)>=.6
+            if candidate is None or (score < .52 and not continuity):
                 recovered = self._locate(gray,track)
-                if recovered is not None:
+                if recovered is not None and self._identity_score(gray,recovered,track.identity_template)>=.45:
                     candidate,points = recovered,None
-                    score = self._score(gray,candidate,track.template)
-            if candidate is not None and score >= .52:
-                if points is not None and len(points)>=8 and score>=.75:
+                    score = self._score(gray,candidate,track.template,track.identity_template)
+            if candidate is not None and (score >= .52 or continuity):
+                identity_score = self._identity_score(gray,candidate,track.identity_template)
+                if identity_score >= .5:
+                    track.identity_at = now
+                elif self.guard_drift and now-track.identity_at > 1.25:
+                    # An adaptive template must not turn a face into a shirt.
+                    continue
+                if points is not None and len(points)>=8 and score>=.75 and identity_score>=.5:
                     patch=self._patch(gray,candidate.box)
                     if patch is not None:
                         track.template=cv2.addWeighted(track.template,.8,patch,.2,0)
@@ -536,13 +882,13 @@ class FlowTracker:
                 track.points = points
                 # Replenish features rather than letting every track gradually
                 # lose all its points between intermittent eye detections.
-                if points is None or len(points) < 18 or now-track.seeded_at > .35:
-                    track.points = self._features(gray,candidate.box)
+                if identity_score >= .45 and (points is None or len(points) < 18 or now-track.seeded_at > .35):
+                    track.points = self._features(gray,candidate.box,candidate.quad)
                     track.seeded_at = now
             elif score < .12 or now-track.visible_at > .22:
                 continue
             else:
-                track.points = self._features(gray,track.result.box)
+                track.points = self._features(gray,track.result.box,track.result.quad)
             x1,y1,x2,y2 = track.result.box
             if x2-x1 >= 12 and y2-y1 >= 12:
                 retained.append(track)
@@ -553,6 +899,22 @@ class FlowTracker:
 
     @staticmethod
     def _smooth(old, new, shape):
+        if old.quad and new.quad and (old.source.startswith('LBP') or new.source.startswith('LBP')):
+            # Smooth the head's own dimensions/angle, not its enclosing box.
+            # Enclosing widths change with roll even when the head size does not.
+            before,after = np.float32(old.quad),np.float32(new.quad)
+            old_edge,new_edge = before[1]-before[0],after[1]-after[0]
+            old_angle,new_angle = np.arctan2(old_edge[1],old_edge[0]),np.arctan2(new_edge[1],new_edge[0])
+            delta = (new_angle-old_angle+np.pi) % (2*np.pi)-np.pi
+            angle = old_angle+.28*delta
+            old_size = np.array([np.linalg.norm(old_edge),np.linalg.norm(before[3]-before[0])])
+            new_size = np.array([np.linalg.norm(new_edge),np.linalg.norm(after[3]-after[0])])
+            size = old_size+.28*(new_size-old_size)
+            center = before.mean(axis=0)+.28*(after.mean(axis=0)-before.mean(axis=0))
+            axes = np.array([[np.cos(angle),np.sin(angle)],[-np.sin(angle),np.cos(angle)]])
+            points = np.array([[-.5,-.5],[.5,-.5],[.5,.5],[-.5,.5]])*size @ axes+center
+            box = clip_box((*np.floor(points.min(axis=0)),*np.ceil(points.max(axis=0))),shape)
+            return replace(new,box=box,quad=tuple(map(tuple,points)),angle=float(np.degrees(angle)))
         old_box,new_box = np.array(old.box,float),np.array(new.box,float)
         # Detector coordinates wobble even with a stationary face. Motion is
         # already followed by optical flow; use detections as gentle corrections.
@@ -570,31 +932,86 @@ class FlowTracker:
         """Merge delayed detections into current tracks instead of erasing them."""
         # Slow small-face scans can exceed 1.5s. Accept a delayed measurement
         # only if its face appearance still verifies in the current image.
-        measurements = FlowTracker(max_age=2.5,preserve_rotation=self.preserve_rotation)
+        measurements = FlowTracker(max_age=2.5,preserve_rotation=self.preserve_rotation,
+                                   guard_drift=self.guard_drift)
         measurements.reset(reference,results,timestamp)
         projected = measurements.update(frame,now)
         used = set()
         for result in projected:
-            matches = [(overlap(result.box,track.result.box),i)
+            matches = [((1.1 if result.track_id is not None and result.track_id==track.result.track_id else
+                         overlap(result.box,track.result.box)),i)
                        for i,track in enumerate(self.tracks) if i not in used]
             score,index = max(matches,default=(0,None))
             if score > .45:
-                old = self.tracks[index].result
+                original_track = self.tracks[index]
+                old = original_track.result
                 old_area = (old.box[2]-old.box[0])*(old.box[3]-old.box[1])
                 area = (result.box[2]-result.box[0])*(result.box[3]-result.box[1])
                 # Ignore a partial-face proposal nested inside a healthy track.
-                if not .55 < area/max(1,old_area) < 1.8:
+                if (area > 1.8*old_area and not result.eyes and
+                        (old.source != 'Eyes' or old.eyes)):
                     continue
-                result = self._smooth(old,result,frame.shape)
+                if not .55 < area/max(1,old_area) < 1.8:
+                    # A native face can repair an eye/nose-sized or oversized
+                    # stale track. Eye-only measurements cannot change its size.
+                    reliable = (score>1 and not result.from_tracking) or result.source.startswith('HOG') or (result.source in ('LBP','Haar') and
+                        len(filter_face_eyes(result.eyes,result.box,result.quad)) == 2)
+                    if not reliable:
+                        continue
+                else:
+                    reacquired = (score>1 and overlap(old.box,result.box)<.45) or (self.guard_drift and not result.from_tracking and
+                        self._identity_score(self.gray,old,original_track.identity_template) < .5 and
+                        self._identity_score(self.gray,result,original_track.identity_template) >= .6)
+                    if not reacquired:
+                        result = self._smooth(old,result,frame.shape)
                 seeded = self._seed(self.gray,result,now)
                 if seeded is not None:
+                    if self.guard_drift and result.from_tracking:
+                        # An eye refresh from the same ROI is not a new model
+                        # confirmation; it cannot replace the fixed reference.
+                        seeded.identity_template = original_track.identity_template
+                        seeded.identity_at = original_track.identity_at
+                        identity = self._identity_score(self.gray,result,seeded.identity_template)
+                        if identity >= .5:
+                            seeded.identity_at = now
+                        elif now-seeded.identity_at > 1.25:
+                            continue
                     self.tracks[index] = seeded
                     used.add(index)
             else:
+                if self.guard_drift and result.from_tracking:
+                    # A delayed eye refresh must not resurrect a removed track.
+                    continue
                 seeded = self._seed(self.gray,result,now)
                 if seeded is not None:
                     self.tracks.append(seeded)
                     used.add(len(self.tracks)-1)
+        if self.guard_drift and used:
+            # Reacquisition may create a new track above a stale body box. Drop
+            # only unmatched boxes whose original face now matches a confirmed
+            # neighbour better than their current (drifted) image patch.
+            confirmed = [self.tracks[i].result for i in used if not self.tracks[i].result.from_tracking]
+            retained = []
+            for i,track in enumerate(self.tracks):
+                stale_duplicate = False
+                if i not in used and self._identity_score(self.gray,track.result,track.identity_template) < .5:
+                    a,b,c,d = track.result.box
+                    w,h = c-a,d-b
+                    for face in confirmed:
+                        x,y,right,bottom = face.box
+                        fw,fh = right-x,bottom-y
+                        near = (overlap(track.result.box,face.box) > .12 and
+                                abs((a+c-x-right)/2) < .55*max(w,fw) and
+                                abs((b+d-y-bottom)/2) < .95*max(h,fh) and
+                                .4 < w*h/max(1,fw*fh) < 2.5)
+                        if near and self._identity_score(self.gray,face,track.identity_template) >= .6:
+                            stale_duplicate = True
+                            break
+                if not stale_duplicate:
+                    retained.append(track)
+            self.tracks = retained
+        visible = {id(r) for r in deduplicate_faces([t.result for t in self.tracks])}
+        self.tracks = [t for t in self.tracks if id(t.result) in visible]
         return [track.result for track in self.tracks]
 
 
@@ -608,7 +1025,7 @@ class FaceOnlyAnalyzer:
         self.face = load_detector(method,ROOT/'models/lbpcascade_frontalface.xml')
 
     def detect(self, frame):
-        from detectors import detect_faces
+        from detectors import detect_faces, suppress_boxes
         if self.config.video_mode:
             frame,gray = detection_view(frame,self.method)
             config = replace(self.config,upsample=max(1,self.config.upsample) if self.method == 'hog' else self.config.upsample)
@@ -617,8 +1034,14 @@ class FaceOnlyAnalyzer:
             config = self.config
         if self.method == 'lbp' and not self.config.video_mode:
             gray = cv2.equalizeHist(gray)
-        return [FaceResult(box,(),'Unknown','Unknown',self.method.upper())
-                for box in detect_faces(gray,self.face,self.method,config,frame=frame)]
+        results = [FaceResult(box,(),'Unknown','Unknown',self.method.upper())
+                   for box in detect_faces(gray,self.face,self.method,config,frame=frame,include_profiles=False)]
+        if self.method == 'lbp' and config.enable_profile:
+            poses = self.face.pose_candidates(gray,config,rotation_gray=cv2.cvtColor(frame,cv2.COLOR_BGR2GRAY))
+            results.extend(FaceResult(p.box,(),'Unknown','Unknown',p.source,None,p.angle,p.quad) for p in poses)
+            kept = suppress_boxes([r.box for r in results])
+            results = [r for r in results if r.box in kept]
+        return results
 
 
 class VideoDetector:
@@ -685,7 +1108,8 @@ class WebcamDetector:
         self.completed = None
         self.failure = None
         self.stopped = False
-        self.tracker = FlowTracker(preserve_rotation=True)
+        self.tracker = FlowTracker(preserve_rotation=True,
+                                  guard_drift=(method or getattr(analyzer,'method',None)) == 'lbp')
         self.analyses = 0
         self.analysis_seconds = 0.0
         self.analysis_samples = deque(maxlen=20)
@@ -731,7 +1155,8 @@ class WebcamDetector:
                     if history:
                         # Follow the actual intervening motion, instead of
                         # jumping a small dancing face across a whole second.
-                        projected=FlowTracker(max_age=2.5,preserve_rotation=True)
+                        projected=FlowTracker(max_age=2.5,preserve_rotation=True,
+                                              guard_drift=self.tracker.guard_drift)
                         projected.reset(frame,results,timestamp)
                         stride=max(1,(len(history)+15)//16)
                         selected=history[stride-1::stride]
@@ -746,7 +1171,11 @@ class WebcamDetector:
                 return
             with self.condition:
                 duration = time.perf_counter()-start
-                self.completed = (frame,results,timestamp)
+                # A cheap empty update can finish immediately after a slow
+                # positive scan, before the UI reads the mailbox. Preserve the
+                # unread positive result; correct() checks it on the live image.
+                if self.completed is None or results or not self.completed[1]:
+                    self.completed = (frame,results,timestamp)
                 self.analyses += 1
                 self.analysis_seconds += duration
                 self.analysis_samples.append(duration)

@@ -1,5 +1,4 @@
 import contextlib
-import csv
 import io
 from pathlib import Path
 import tempfile
@@ -84,7 +83,7 @@ class MaskDetectionTests(unittest.TestCase):
         self.assertEqual(results[0].source, 'Eyes')
         self.assertEqual(results[0].mask, 'Mask')
 
-    def test_headless_image_and_batch_errors(self):
+    def test_headless_image_output(self):
         with tempfile.TemporaryDirectory() as tmp:
             directory = Path(tmp)
             image = np.zeros((90, 120, 3), np.uint8)
@@ -95,17 +94,6 @@ class MaskDetectionTests(unittest.TestCase):
                 self.assertEqual(run(parse_args(['--source', str(source), '--headless', '--output', str(output)])), 0)
                 show.assert_not_called()
             self.assertTrue(output.is_file())
-            report = directory / 'report.csv'
-            (directory / 'bad.jpg').write_bytes(b'broken')
-            with patch('cv2.imshow') as show, contextlib.redirect_stdout(io.StringIO()):
-                self.assertEqual(run(parse_args(['--dataset', str(directory), '--headless', '--report', str(report)])), 1)
-                show.assert_not_called()
-            with report.open(encoding='utf-8-sig', newline='') as stream:
-                rows = list(csv.DictReader(stream))
-            by_name = {Path(row['File']).name: row for row in rows}
-            self.assertEqual(by_name[source.name]['Detected Faces'], '0')
-            self.assertEqual(by_name[source.name]['Missed Faces'], '2')
-            self.assertTrue(by_name['bad.jpg']['Error'])
 
     def test_unicode_video_roundtrip(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -2,6 +2,50 @@
 import time
 import math
 import cv2
+import numpy as np
+
+
+class PreviewWindow:
+    """Resizable HighGUI preview with aspect ratio preserved on Windows."""
+
+    def __init__(self, title, frame):
+        self.title = title
+        self.win32 = cv2.currentUIFramework() == "WIN32"
+        cv2.namedWindow(title, cv2.WINDOW_NORMAL | cv2.WINDOW_KEEPRATIO)
+        cv2.resizeWindow(title, frame.shape[1], frame.shape[0])
+
+    def show(self, frame):
+        try:
+            if cv2.getWindowProperty(self.title, cv2.WND_PROP_VISIBLE) == 0:
+                return False
+            if self.win32:
+                _, _, width, height = cv2.getWindowImageRect(self.title)
+                if width > 0 and height > 0:
+                    frame = self._fit(frame, width, height)
+        except cv2.error:
+            # HighGUI raises when Windows closes the window between frames.
+            if self.win32:
+                return False
+        cv2.imshow(self.title, frame)
+        return True
+
+    @staticmethod
+    def _fit(frame, width, height):
+        # Win32 stretches to the client rectangle. Pad to its aspect ratio
+        # at source resolution and let Win32 handle any enlargement.
+        h, w = frame.shape[:2]
+        scale = min(width / w, height / h)
+        enlargement = max(1, scale)
+        canvas_w = max(1, round(width / enlargement))
+        canvas_h = max(1, round(height / enlargement))
+        if scale < 1:
+            w, h = max(1, round(w * scale)), max(1, round(h * scale))
+            frame = cv2.resize(frame, (w, h), interpolation=cv2.INTER_AREA)
+        left, top = (canvas_w - w) // 2, (canvas_h - h) // 2
+        if canvas_w == w and canvas_h == h:
+            return frame
+        return cv2.copyMakeBorder(frame, top, canvas_h - h - top,
+                                  left, canvas_w - w - left, cv2.BORDER_CONSTANT)
 
 
 def preprocess(frame, width, method, fast=False, make_gray=True):
@@ -17,19 +61,32 @@ def preprocess(frame, width, method, fast=False, make_gray=True):
     return frame, gray
 
 
+def upright_face_box(box, method, quad=()):
+    """Upright head dimensions independent of roll; LBP displays a square."""
+    if method != 'lbp' and not quad:
+        return box
+    a,b,c,d = box
+    center = np.array([(a+c)/2,(b+d)/2])
+    size = np.array([c-a,d-b],dtype=float)
+    points = np.asarray(quad,dtype=np.float32)
+    if (points.shape == (4,2) and np.isfinite(points).all() and
+            cv2.isContourConvex(points) and abs(cv2.contourArea(points)) >= 16):
+        center = points.mean(axis=0)
+        size = np.array([np.linalg.norm(points[1]-points[0]),np.linalg.norm(points[3]-points[0])])
+    if method == 'lbp':
+        size[:] = max(size)
+    w,h = (max(1,round(float(v))) for v in size)
+    x,y = (round(float(v)-s/2) for v,s in zip(center,(w,h)))
+    return x,y,x+w,y+h
+
+
 def draw_overlay(frame, boxes, method, fps, results=None):
-    """Draw face/eye rectangles without per-face text labels."""
+    """Draw only orange face rectangles."""
     for index, (x1,y1,x2,y2) in enumerate(boxes):
         result = results[index] if results is not None else None
-        color = ((0,200,0) if result.mask == "Mask" else (0,100,255)
-                 if result.mask == "No mask" else (0,210,255)) if result else (0,255,0)
-        cv2.rectangle(frame, (x1,y1), (x2-1,y2-1), color, 2)
-        if result:
-            for a,b,c,d in result.eyes:
-                # Ignore eyes outside the verified upper-face ROI, rather than
-                # clipping an unrelated object into a plausible eye rectangle.
-                if x1 <= a < c <= x2 and y1 <= b < d <= y1+round((y2-y1)*.65):
-                    cv2.rectangle(frame, (a,b), (c-1,d-1), (255,200,0), 1)
+        x1,y1,x2,y2 = upright_face_box((x1,y1,x2,y2),method,result.quad if result else ())
+        cv2.rectangle(frame,(x1,y1),(x2-1,y2-1),(0,100,255),2,
+                      lineType=cv2.LINE_AA if method == 'lbp' else cv2.LINE_8)
     return frame
 
 

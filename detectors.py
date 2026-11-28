@@ -108,6 +108,47 @@ def face_texture(gray, box):
     return float(crop.std()) >= 8 and float(detail) >= 1.8
 
 
+def filter_face_eyes(eyes, box, quad=()):
+    """Reject eye windows on cheeks, clothes or background, in head coordinates."""
+    a,b,c,d = box
+    if c <= a or d <= b:
+        return ()
+    transform = (cv2.getPerspectiveTransform(np.float32(quad),
+                 np.float32([[0,0],[1,0],[1,1],[0,1]])) if quad else None)
+    kept = []
+    for eye in eyes:
+        x,y,right,bottom = eye
+        if right <= x or bottom <= y:
+            continue
+        points = np.float32([[[x,y],[right,y],[right,bottom],[x,bottom]]])
+        if transform is not None:
+            points = cv2.perspectiveTransform(points,transform)[0]
+        else:
+            points = (points[0]-np.float32([a,b]))/np.float32([c-a,d-b])
+        low,high = points.min(axis=0),points.max(axis=0)
+        cx,cy = points.mean(axis=0)
+        ew,eh = high-low
+        limit = .46 if quad else .36
+        if (low.min() >= -.04 and high.max() <= 1.04 and
+            .10 <= cx <= .90 and .12 <= cy <= .57 and
+            .045 <= ew <= limit and .045 <= eh <= limit):
+            if eye not in kept:
+                kept.append(eye)
+    return tuple(kept)
+
+
+def eye_pair_in_face(pair, box):
+    """Eye-only refresh must agree with the size and location of the known head."""
+    if len(pair) != 2 or len(filter_face_eyes(pair,box)) != 2:
+        return False
+    left,right = sorted(pair)
+    lx,ly = (left[0]+left[2])/2,(left[1]+left[3])/2
+    rx,ry = (right[0]+right[2])/2,(right[1]+right[3])/2
+    w,h = box[2]-box[0],box[3]-box[1]
+    return (.22*w <= rx-lx <= .68*w and abs(ry-ly) <= .15*h and
+            lx < box[0]+.55*w and rx > box[0]+.45*w)
+
+
 @dataclass(frozen=True)
 class ProfileDetection:
     box: tuple[int,int,int,int]
