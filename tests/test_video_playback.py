@@ -13,7 +13,7 @@ from helper import VideoPaths
 from main import parse_args,run
 from maskdetection import FaceResult
 from realtime import VideoDetector
-from utils import VideoPlayback
+from utils import VideoPlayback, draw_webcam_stats
 
 
 class VideoPlaybackTests(unittest.TestCase):
@@ -99,27 +99,34 @@ class VideoPlaybackTests(unittest.TestCase):
         self.assertEqual(seen,[0.,.2,.4])
 
     def test_video_preview_does_not_wait_for_model_or_full_scan(self):
-        started,release = Event(),Event()
-        frame = np.full((120,160,3),80,np.uint8)
+        started,release,analyzed = Event(),Event(),Event()
+        levels = [80, 95, 110, 125, 140]
+        frames = [np.full((120,160,3),level,np.uint8) for level in levels]
         capture = Mock()
         capture.isOpened.return_value = True
-        capture.get.side_effect = lambda prop: 30. if prop==cv2.CAP_PROP_FPS else 2.
-        capture.read.return_value = (True,frame.copy())
+        capture.get.side_effect = lambda prop: 30. if prop==cv2.CAP_PROP_FPS else len(frames)
+        capture.read.side_effect = [(True,frame) for frame in frames]
+        samples = []
         def factory(*args):
             started.set()
             if not release.wait(2): raise RuntimeError('Preview blocked')
             return object()
         class Detector:
             def __init__(self,*args): pass
-            def detect(self,frame): return []
+            def detect(self,frame):
+                samples.append(int(frame[0,0,0]))
+                analyzed.set()
+                return []
         displayed = []
-        def show(*args):
-            self.assertTrue(np.all(args[1] == 80))
-            displayed.append(True)
-            if len(displayed)==2:
+        def show(_, frame):
+            displayed.append(int(frame[100,0,0]))
+            if len(displayed)==1:
+                self.assertFalse(started.is_set())
+            if len(displayed)==len(levels):
                 self.assertTrue(started.wait(1))
-                self.assertFalse(release.is_set())
+                self.assertFalse(analyzed.is_set())
                 release.set()
+                self.assertTrue(analyzed.wait(1))
         with tempfile.TemporaryDirectory() as tmp:
             source = Path(tmp)/'source.avi'
             source.touch()
@@ -133,12 +140,21 @@ class VideoPlaybackTests(unittest.TestCase):
                                     getWindowImageRect=Mock(return_value=(0,0,640,480))), \
                      patch('cv2.imshow',side_effect=show),patch('cv2.waitKey',return_value=0), \
                      patch('cv2.destroyAllWindows'),contextlib.redirect_stdout(io.StringIO()):
-                    self.assertEqual(run(parse_args(['--source',str(source),'--max-frames','2'])),0)
+                    self.assertEqual(run(parse_args(['--source',str(source),'--max-frames','5'])),0)
             finally:
                 release.set()
-        self.assertEqual(len(displayed),2)
-        capture.read.assert_called_once()
+        self.assertEqual(displayed,levels)
+        self.assertEqual(samples[0],levels[0])
+        self.assertEqual(capture.read.call_count,5)
         capture.release.assert_called_once()
+
+    def test_video_panel_uses_the_original_three_lines(self):
+        with patch('cv2.putText') as text:
+            draw_webcam_stats(np.zeros((480,640,3),np.uint8), 'hog', 29.7, 1, 42.5,
+                              video_seconds=2.1, total_seconds=4., source_fps=30.)
+        self.assertEqual([call.args[1] for call in text.call_args_list],
+                         ['HOG | FPS: 29.7 (src 30.0)', 'Analysis: 42.5 ms | Faces: 1',
+                          '640x480 | Video: 2.1/4.0s'])
 
     def test_headless_unicode_export_keeps_frame_count_fps_and_face_boxes(self):
         with tempfile.TemporaryDirectory() as tmp:

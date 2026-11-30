@@ -1110,11 +1110,12 @@ class WebcamDetector:
     """Bounded asynchronous detection: camera/UI never wait for a cascade scan."""
 
     def __init__(self, analyzer=None, clock=time.monotonic, *, analyzer_factory=None,
-                 method=None, faces_only=False):
+                 method=None, faces_only=False, keep_first_frame=False):
         self.detector = (None if analyzer_factory is not None else
                          analyzer if faces_only else LiveMaskDetector(analyzer))
         self.analyzer_factory = analyzer_factory
         self.faces_only = faces_only
+        self.keep_first_frame = keep_first_frame
         self.clock = clock
         self.condition = Condition()
         self.pending = None
@@ -1147,9 +1148,9 @@ class WebcamDetector:
                         self.detector = detector
                         if self.stopped:
                             return
-                        # Model loading can take a moment. Analyze the newest
-                        # pending image instead of an old startup frame.
-                        if self.pending is not None:
+                        # For webcam use the latest image after loading. For
+                        # video the initial frame may show a face we need later.
+                        if self.pending is not None and not self.keep_first_frame:
                             frame,timestamp,tracks,detection_frame = self.pending
                             self.pending = None
                 start = time.perf_counter()

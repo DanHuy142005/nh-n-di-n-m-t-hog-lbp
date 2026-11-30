@@ -131,7 +131,7 @@ class WebcamStartupTests(unittest.TestCase):
                     def detect(self,frame): return []
                 def show(*args):
                     self.assertFalse(release.is_set())
-                    self.assertFalse(args[1].any())
+                    self.assertFalse(args[1][-12:].any())
                     release.set()
                 try:
                     with patch('main.open_webcam',return_value=(capture,first)), \

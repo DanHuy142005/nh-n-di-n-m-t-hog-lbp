@@ -14,9 +14,9 @@ Nhấp đúp `run.bat`, chọn **LBP** hoặc **HOG (Dlib)**, chọn nguồn r�
 
 LBP luôn vẽ **hình vuông đứng thẳng**, kể cả khi đầu nghiêng; HOG vẽ hình chữ nhật đứng thẳng. Kích thước hiển thị lấy theo kích thước riêng của đầu thay vì hình chữ nhật bao ngoài ảnh xoay, giúp tránh phình khung do góc nghiêng. Tracking vẫn giữ góc đầu bên trong để theo dõi và phân tích kính/khẩu trang.
 
-Khung cam đánh dấu khuôn mặt. Cửa sổ xem chỉ vẽ khung mặt và giữ tỷ lệ ảnh khi thay đổi kích thước. Nếu lượt quét LBP trên webcam bỏ sót mặt trong vùng tối, chương trình thử tăng tương phản cục bộ trên ảnh thu nhỏ và xác nhận vùng mặt bằng hai cascade.
+Khung cam đánh dấu khuôn mặt. Cửa sổ xem giữ tỷ lệ ảnh khi thay đổi kích thước. Bảng góc trái hiển thị phương pháp, FPS, thời gian phân tích, số mặt, độ phân giải và thời điểm video hoặc thời gian mở webcam. Nếu lượt quét LBP trên webcam bỏ sót mặt trong vùng tối, chương trình thử tăng tương phản cục bộ trên ảnh thu nhỏ và xác nhận vùng mặt bằng hai cascade.
 
-Video hiển thị ảnh đầu ngay, giữ ảnh này trong lúc phân tích lần đầu rồi bắt đầu phát, giúp giữ được khuôn mặt xuất hiện đầu clip. Trong lúc phát, optical flow theo dõi chuyển động; MIL và lượt quét Haar Alt2 trong vùng đầu đã xác nhận hỗ trợ khi cúi/ngửa hoặc quay mặt làm HOG/LBP tạm bỏ sót. Mỗi mặt có mã theo dõi tạm thời để tránh giữ cả khung cũ lẫn khung mới. Việc tìm lại được kiểm tra bằng vị trí, kích thước, màu tương đối và mắt trong vùng mặt; không cần huấn luyện lại.
+Video bắt đầu phát ngay khi hiển thị ảnh đầu. Với HOG, Dlib nạp mô hình trước khi mở hình. Luồng nền phân tích ảnh đầu trong khi video chạy, nên khung mặt có thể xuất hiện sau vài frame. Optical flow theo dõi chuyển động và lượt quét Haar Alt2 hỗ trợ tìm lại mặt khi người trong hình cúi, ngửa hoặc quay đầu.
 
 ## Mang sang máy Windows khác
 

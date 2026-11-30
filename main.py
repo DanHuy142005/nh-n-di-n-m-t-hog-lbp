@@ -139,7 +139,8 @@ def run(args):
     try:
         import cv2
         from detectors import DetectorConfig
-        from utils import preprocess, draw_overlay, FPSMeter, PreviewWindow, VideoPlayback
+        from utils import (preprocess, draw_overlay, draw_webcam_stats, FPSMeter,
+                           PreviewWindow, VideoPlayback)
         from helper import IMAGE_EXTENSIONS, read_image, write_image, VideoPaths
         from maskdetection import MaskDetector
     except ImportError as exc:
@@ -206,21 +207,19 @@ def run(args):
                                      realtime=not args.headless,allow_drop=output is None)
         if is_camera or is_video:
             from realtime import WebcamDetector, VideoDetector
-            # Preview loads models on the worker after the first image.
-            # Offline export analyzes synchronously on selected media frames.
             factory = lambda: MaskDetector(args.method,config)
-            if async_stream:
-                stream_detector = WebcamDetector(analyzer_factory=factory,method=args.method)
+            if async_stream and is_video and args.method == 'hog':
+                # Dlib's native model loading blocks Python briefly even on
+                # another thread. Complete it before showing the first frame.
+                stream_detector = WebcamDetector(factory(), method=args.method)
+            elif async_stream:
+                stream_detector = WebcamDetector(analyzer_factory=factory,method=args.method,
+                                                 keep_first_frame=is_video)
             else:
                 stream_detector = VideoDetector(factory,args.method)
         meter = FPSMeter()
-        warmup_frame = None
-        warming_video = is_video and async_stream
         while True:
-            if warmup_frame is not None:
-                ret,frame = True,warmup_frame.copy()
-                playback.started = playback.clock()
-            elif initial_frame is not None:
+            if initial_frame is not None:
                 ret,frame = True,initial_frame
                 initial_frame = None
             else:
@@ -232,11 +231,6 @@ def run(args):
                     print("Warning: webcam frame lost", file=sys.stderr)
                     status = 1
                 break
-            if warming_video and warmup_frame is None:
-                # Show frame zero immediately, then hold it while models start.
-                # Advancing here loses the only initial view of a pitched face
-                # before any tracker has a chance to learn its appearance.
-                warmup_frame = frame.copy()
             start = time.perf_counter()
             detection_frame = None
             raw_frame = frame
@@ -249,9 +243,9 @@ def run(args):
                 detection_frame = (lambda source=raw_frame,width=width:
                     cv2.resize(source,(width,round(source.shape[0]*width/source.shape[1])),interpolation=cv2.INTER_AREA)
                     if width != source.shape[1] else source)
-            # Present the first image before even submitting model work. This
-            # also avoids native model imports briefly contending with the UI.
+            # Present the first image before submitting detection work.
             preview_only = async_stream and meter.frames == 0 and not args.headless
+            first_video_sample = frame.copy() if preview_only and is_video else None
             if preview_only:
                 results = []
             elif playback and not async_stream:
@@ -259,12 +253,15 @@ def run(args):
             else:
                 results = (stream_detector.process(frame,detection_frame) if is_video
                            else stream_detector.process(frame))
-            if warming_video and stream_detector.analyses:
-                warming_video = False
-                warmup_frame = None
-                playback.started = playback.clock()
             boxes = [r.box for r in results]
             frame = draw_overlay(frame, boxes, args.method, meter.fps,results)
+            if not args.headless:
+                stats = stream_detector.stats()
+                draw_webcam_stats(frame,args.method,meter.fps or meter.average,len(boxes),
+                    stats['analysis_ms'],first_frame_seconds,stats['loading'],
+                    video_seconds=playback.position_seconds if playback else None,
+                    total_seconds=playback.total_seconds if playback else None,
+                    source_fps=playback.fps if playback else None)
             duration = time.perf_counter() - start
             if output is not None:
                 if writer is None:
@@ -276,6 +273,11 @@ def run(args):
                     preview = PreviewWindow("Face Detection", frame)
                 if not preview.show(frame):
                     break
+                if first_video_sample is not None:
+                    # Start playback at the first displayed image. The worker
+                    # keeps the clean first frame while playback advances.
+                    playback.started = playback.clock()
+                    stream_detector.process(first_video_sample,detection_frame)
                 key = playback.wait_key() if playback else cv2.waitKey(1) & 0xFF
             if first_frame_seconds is None:
                 first_frame_seconds = time.perf_counter()-startup_at
@@ -380,7 +382,7 @@ def launch_app():
             source.set(path)
 
     ttk.Button(panel, text="Chọn file", command=browse).grid(row=3,column=2,padx=(8,0))
-    ttk.Label(panel, text="Khung cam đánh dấu khuôn mặt.\n"
+    ttk.Label(panel, text="Khung cam đánh dấu khuôn mặt. Webcam/video có thông số góc trái.\n"
               "Nhấn q/Esc để quay lại; ảnh tĩnh: nhấn phím bất kỳ.").grid(
                   row=4,column=0,columnspan=3,sticky="w",pady=12)
 
