@@ -353,6 +353,25 @@ class MaskDetector:
             found.append(FaceResult(box,eyes,'Unknown','Unknown','Haar Alt2'))
         return found
 
+    def low_light_faces(self, frame):
+        """Recover a shadowed face in the reduced webcam view after a miss."""
+        luminance = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+        gray = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8)).apply(luminance)
+        config = self.config
+        raw, _, weights = self.haar.detectMultiScale3(
+            gray, scaleFactor=config.scale_factor, minNeighbors=max(4, config.min_neighbors),
+            minSize=config.min_size, outputRejectLevels=True)
+        found = []
+        for (x, y, w, h), weight in zip(raw, weights):
+            box = tuple(map(int, (x, y, x + w, y + h)))
+            if weight < 5 or not valid_face_box(box, gray.shape, config.min_size):
+                continue
+            # Glasses and shadows can hide the eyes. Require a second frontal
+            # cascade in the same region before accepting the face anyway.
+            if face_texture(gray, box) and self._video_face_support(gray, box):
+                found.append(FaceResult(box, self._eyes(gray, box), "Unknown", "Unknown", "Haar"))
+        return found
+
     def detect(self, frame, gray=None, pose_angles=None, small_faces=False, recover_eyes=True,
                primary_only=False):
         detection_frame = frame

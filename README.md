@@ -14,7 +14,7 @@ Nhấp đúp `run.bat`, chọn **LBP** hoặc **HOG (Dlib)**, chọn nguồn r�
 
 LBP luôn vẽ **hình vuông đứng thẳng**, kể cả khi đầu nghiêng; HOG vẽ hình chữ nhật đứng thẳng. Kích thước hiển thị lấy theo kích thước riêng của đầu thay vì hình chữ nhật bao ngoài ảnh xoay, giúp tránh phình khung do góc nghiêng. Tracking vẫn giữ góc đầu bên trong để theo dõi và phân tích kính/khẩu trang.
 
-Khung cam đánh dấu khuôn mặt. Cửa sổ xem tự co giãn và giữ tỷ lệ ảnh khi bạn thay đổi kích thước. Webcam/video có thông số phương pháp, FPS, thời gian phân tích và số mặt ở góc trên trái. FPS hiển thị khác với số lượt chạy mô hình mỗi giây vì detector chạy nền/định kỳ và tracking cập nhật giữa các lượt.
+Khung cam đánh dấu khuôn mặt. Cửa sổ xem chỉ vẽ khung mặt và giữ tỷ lệ ảnh khi thay đổi kích thước. Nếu lượt quét LBP trên webcam bỏ sót mặt trong vùng tối, chương trình thử tăng tương phản cục bộ trên ảnh thu nhỏ và xác nhận vùng mặt bằng hai cascade.
 
 Video hiển thị ảnh đầu ngay, giữ ảnh này trong lúc phân tích lần đầu rồi bắt đầu phát, giúp giữ được khuôn mặt xuất hiện đầu clip. Trong lúc phát, optical flow theo dõi chuyển động; MIL và lượt quét Haar Alt2 trong vùng đầu đã xác nhận hỗ trợ khi cúi/ngửa hoặc quay mặt làm HOG/LBP tạm bỏ sót. Mỗi mặt có mã theo dõi tạm thời để tránh giữ cả khung cũ lẫn khung mới. Việc tìm lại được kiểm tra bằng vị trí, kích thước, màu tương đối và mắt trong vùng mặt; không cần huấn luyện lại.
 
@@ -72,7 +72,7 @@ Chức năng Dataset/CSV đã được gỡ khỏi chương trình. Các tham s�
 - `HOG/detector.py`: gọi bộ phát hiện mặt HOG của Dlib.
 - `maskdetection.py`: hỗ trợ mặt bị che, kính, mắt và ước lượng khẩu trang.
 - `realtime.py`: luồng nền, optical flow, phát hiện lại và lọc track bị trôi.
-- `utils.py`: tiền xử lý, khung hiển thị và thông số FPS.
+- `utils.py`: tiền xử lý, khung hiển thị và nhịp phát video.
 - `helper.py`: đọc ảnh/XML/video an toàn với đường dẫn có dấu.
 - `models/lbpcascade_frontalface.xml`: LBP chính diện.
 - `LBP mat ngang/lbpcascade_profileface.xml`: LBP mặt nghiêng.

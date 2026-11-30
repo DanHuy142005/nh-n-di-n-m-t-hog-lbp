@@ -1,0 +1,2 @@
+﻿method,status,frames,source_fps,current_faces,max_faces,total_tracks,scenes,processing_fps,analyses,mean_analysis_ms,mean_faces
+hog,stopped,113,25.0,6,6,6,1,7.13,29,285.33,6.0

@@ -139,8 +139,7 @@ def run(args):
     try:
         import cv2
         from detectors import DetectorConfig
-        from utils import (preprocess, draw_overlay, draw_webcam_stats, FPSMeter,
-                           PreviewWindow, VideoPlayback)
+        from utils import preprocess, draw_overlay, FPSMeter, PreviewWindow, VideoPlayback
         from helper import IMAGE_EXTENSIONS, read_image, write_image, VideoPaths
         from maskdetection import MaskDetector
     except ImportError as exc:
@@ -266,13 +265,6 @@ def run(args):
                 playback.started = playback.clock()
             boxes = [r.box for r in results]
             frame = draw_overlay(frame, boxes, args.method, meter.fps,results)
-            if is_camera or is_video:
-                stats = stream_detector.stats()
-                frame = draw_webcam_stats(frame,args.method,meter.fps or meter.average,
-                    len(boxes),stats['analysis_ms'],first_frame_seconds,stats['loading'],
-                    video_seconds=playback.position_seconds if playback else None,
-                    total_seconds=playback.total_seconds if playback else None,
-                    source_fps=playback.fps if playback else None)
             duration = time.perf_counter() - start
             if output is not None:
                 if writer is None:
@@ -388,7 +380,7 @@ def launch_app():
             source.set(path)
 
     ttk.Button(panel, text="Chọn file", command=browse).grid(row=3,column=2,padx=(8,0))
-    ttk.Label(panel, text="Khung cam đánh dấu khuôn mặt. Webcam/video có thông số góc trái.\n"
+    ttk.Label(panel, text="Khung cam đánh dấu khuôn mặt.\n"
               "Nhấn q/Esc để quay lại; ảnh tĩnh: nhấn phím bất kỳ.").grid(
                   row=4,column=0,columnspan=3,sticky="w",pady=12)
 

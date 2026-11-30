@@ -21,7 +21,8 @@ class DetectionTests(unittest.TestCase):
         for argv in (['--method','cnn'], ['--resize-width','-1'], ['--upsample','-1'],
                      ['--min-size','0','30'], ['--min-neighbors','-1'],
                      ['--scale-factor','1'], ['--scale-factor','nan'], ['--scale-factor','inf'],
-                     ['--dataset'], ['--report','result.csv'], ['--save-images','images'], ['--faces-only']):
+                     ['--dataset'], ['--report','result.csv'], ['--save-images','images'], ['--faces-only'],
+                     ['--report-dir','result'], ['--compare']):
             with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as exc:
                 parse_args(argv)
             self.assertEqual(exc.exception.code,2)

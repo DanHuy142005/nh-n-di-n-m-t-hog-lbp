@@ -90,37 +90,6 @@ def draw_overlay(frame, boxes, method, fps, results=None):
     return frame
 
 
-def draw_webcam_stats(frame, method, fps, faces, analysis_ms=None,
-                      startup_seconds=None, loading=False, *, video_seconds=None,
-                      total_seconds=None, source_fps=None):
-    """Shared compact camera/video panel; never add labels on face boxes."""
-    h,w = frame.shape[:2]
-    value = f'{fps:.1f}' if fps is not None else '--'
-    analysis = ('loading...' if loading else
-                f'{analysis_ms:.1f} ms' if analysis_ms is not None else '-- ms')
-    details = f' | Start: {startup_seconds:.2f}s' if startup_seconds is not None else ''
-    if video_seconds is not None:
-        total = f'{total_seconds:.1f}' if total_seconds is not None else '--'
-        details = f' | Video: {video_seconds:.1f}/{total}s'
-    source = f' (src {source_fps:.1f})' if source_fps is not None else ''
-    lines = (f'{method.upper()} | FPS: {value}{source}',
-             f'Analysis: {analysis} | Faces: {faces}',
-             f'{w}x{h}{details}')
-    font,scale,thickness = cv2.FONT_HERSHEY_SIMPLEX,.45,1
-    margin,line_height = 8,19
-    sizes = [cv2.getTextSize(line,font,scale,thickness)[0][0] for line in lines]
-    panel_width = min(w,max(sizes)+margin*2)
-    panel_height = min(h,line_height*len(lines)+margin*2)
-    # Blend just this small ROI to avoid a full-frame copy per refresh.
-    roi = frame[:panel_height,:panel_width]
-    cv2.addWeighted(roi,.25,roi*0,.75,0,dst=roi)
-    for i,line in enumerate(lines):
-        y = margin+13+i*line_height
-        if y < h:
-            cv2.putText(frame,line,(margin,y),font,scale,(240,240,240),thickness,cv2.LINE_AA)
-    return frame
-
-
 class VideoPlayback:
     """Pace file preview at source FPS, dropping only late preview frames.
 

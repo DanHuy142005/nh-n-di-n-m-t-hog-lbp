@@ -1,0 +1,60 @@
+﻿scene,track_id,first_frame,last_frame,start_seconds,last_seconds,visible_frames,mask,glasses,image
+1,1,0,39,0.0,1.56,40,No Mask,Unknown,lbp-faces/track-0001.jpg
+1,2,0,11,0.0,0.44,12,No Mask,No Glasses,lbp-faces/track-0002.jpg
+1,3,0,257,0.0,10.28,258,No Mask,Unknown,lbp-faces/track-0003.jpg
+1,4,0,35,0.0,1.4,36,No Mask,No Glasses,lbp-faces/track-0004.jpg
+1,5,0,179,0.0,7.16,180,No Mask,Unknown,lbp-faces/track-0005.jpg
+1,6,0,11,0.0,0.44,12,No Mask,No Glasses,lbp-faces/track-0006.jpg
+1,2,12,15,0.48,0.6,4,No Mask,Unknown,lbp-faces/track-0002.jpg
+1,6,12,15,0.48,0.6,4,No Mask,Unknown,lbp-faces/track-0006.jpg
+1,2,16,35,0.64,1.4,20,No Mask,No Glasses,lbp-faces/track-0002.jpg
+1,6,16,131,0.64,5.24,116,No Mask,No Glasses,lbp-faces/track-0006.jpg
+1,2,36,51,1.44,2.04,16,No Mask,Unknown,lbp-faces/track-0002.jpg
+1,4,36,39,1.44,1.56,4,No Mask,Unknown,lbp-faces/track-0004.jpg
+1,1,40,47,1.6,1.88,8,No Mask,No Glasses,lbp-faces/track-0001.jpg
+1,4,40,47,1.6,1.88,8,Mask,Unknown,lbp-faces/track-0004.jpg
+1,1,48,67,1.92,2.68,20,No Mask,Unknown,lbp-faces/track-0001.jpg
+1,4,48,51,1.92,2.04,4,Mask,No Glasses,lbp-faces/track-0004.jpg
+1,2,52,75,2.08,3.0,24,No Mask,No Glasses,lbp-faces/track-0002.jpg
+1,4,52,257,2.08,10.28,206,No Mask,No Glasses,lbp-faces/track-0004.jpg
+1,1,68,71,2.72,2.84,4,No Mask,No Glasses,lbp-faces/track-0001.jpg
+1,1,72,83,2.88,3.32,12,No Mask,Unknown,lbp-faces/track-0001.jpg
+1,2,76,79,3.04,3.16,4,No Mask,Unknown,lbp-faces/track-0002.jpg
+1,2,80,95,3.2,3.8,16,No Mask,No Glasses,lbp-faces/track-0002.jpg
+1,1,84,95,3.36,3.8,12,No Mask,No Glasses,lbp-faces/track-0001.jpg
+1,1,96,99,3.84,3.96,4,No Mask,Unknown,lbp-faces/track-0001.jpg
+1,2,96,99,3.84,3.96,4,No Mask,Unknown,lbp-faces/track-0002.jpg
+1,1,100,107,4.0,4.28,8,No Mask,No Glasses,lbp-faces/track-0001.jpg
+1,2,100,119,4.0,4.76,20,No Mask,No Glasses,lbp-faces/track-0002.jpg
+1,1,108,171,4.32,6.84,64,No Mask,Unknown,lbp-faces/track-0001.jpg
+1,2,120,123,4.8,4.92,4,No Mask,Unknown,lbp-faces/track-0002.jpg
+1,2,124,127,4.96,5.08,4,No Mask,No Glasses,lbp-faces/track-0002.jpg
+1,2,128,135,5.12,5.4,8,No Mask,Unknown,lbp-faces/track-0002.jpg
+1,6,132,143,5.28,5.72,12,No Mask,Unknown,lbp-faces/track-0006.jpg
+1,2,136,167,5.44,6.68,32,No Mask,No Glasses,lbp-faces/track-0002.jpg
+1,6,144,179,5.76,7.16,36,No Mask,No Glasses,lbp-faces/track-0006.jpg
+1,2,168,171,6.72,6.84,4,No Mask,Unknown,lbp-faces/track-0002.jpg
+1,1,172,179,6.88,7.16,8,No Mask,No Glasses,lbp-faces/track-0001.jpg
+1,2,172,203,6.88,8.12,32,No Mask,No Glasses,lbp-faces/track-0002.jpg
+1,1,180,183,7.2,7.32,4,No Mask,Unknown,lbp-faces/track-0001.jpg
+1,5,180,191,7.2,7.64,12,No Mask,No Glasses,lbp-faces/track-0005.jpg
+1,6,180,191,7.2,7.64,12,No Mask,Unknown,lbp-faces/track-0006.jpg
+1,1,184,191,7.36,7.64,8,No Mask,No Glasses,lbp-faces/track-0001.jpg
+1,1,192,195,7.68,7.8,4,No Mask,Unknown,lbp-faces/track-0001.jpg
+1,5,192,257,7.68,10.28,66,No Mask,Unknown,lbp-faces/track-0005.jpg
+1,6,192,203,7.68,8.12,12,No Mask,No Glasses,lbp-faces/track-0006.jpg
+1,1,196,203,7.84,8.12,8,No Mask,No Glasses,lbp-faces/track-0001.jpg
+1,1,204,207,8.16,8.28,4,No Mask,Unknown,lbp-faces/track-0001.jpg
+1,2,204,207,8.16,8.28,4,No Mask,Unknown,lbp-faces/track-0002.jpg
+1,6,204,207,8.16,8.28,4,No Mask,Unknown,lbp-faces/track-0006.jpg
+1,1,208,215,8.32,8.6,8,No Mask,No Glasses,lbp-faces/track-0001.jpg
+1,2,208,251,8.32,10.04,44,No Mask,No Glasses,lbp-faces/track-0002.jpg
+1,6,208,239,8.32,9.56,32,No Mask,No Glasses,lbp-faces/track-0006.jpg
+1,1,216,219,8.64,8.76,4,No Mask,Unknown,lbp-faces/track-0001.jpg
+1,1,220,239,8.8,9.56,20,No Mask,No Glasses,lbp-faces/track-0001.jpg
+1,1,240,247,9.6,9.88,8,No Mask,Unknown,lbp-faces/track-0001.jpg
+1,6,240,257,9.6,10.28,18,No Mask,Unknown,lbp-faces/track-0006.jpg
+1,1,248,251,9.92,10.04,4,No Mask,No Glasses,lbp-faces/track-0001.jpg
+1,1,252,257,10.08,10.28,6,No Mask,Unknown,lbp-faces/track-0001.jpg
+1,2,252,255,10.08,10.2,4,No Mask,Unknown,lbp-faces/track-0002.jpg
+1,2,256,257,10.24,10.28,2,No Mask,No Glasses,lbp-faces/track-0002.jpg

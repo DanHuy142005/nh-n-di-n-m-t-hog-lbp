@@ -1,0 +1,3 @@
+﻿method,status,frames,source_fps,current_faces,max_faces,total_tracks,scenes,processing_fps,analyses,mean_analysis_ms,mean_faces
+hog,complete,258,25.0,6,6,6,1,6.1,65,347.93,6.0
+lbp,complete,258,25.0,6,6,6,1,6.64,65,339.92,6.0

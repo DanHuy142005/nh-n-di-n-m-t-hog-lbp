@@ -13,7 +13,7 @@ from helper import VideoPaths
 from main import parse_args,run
 from maskdetection import FaceResult
 from realtime import VideoDetector
-from utils import VideoPlayback,draw_webcam_stats
+from utils import VideoPlayback
 
 
 class VideoPlaybackTests(unittest.TestCase):
@@ -73,14 +73,6 @@ class VideoPlaybackTests(unittest.TestCase):
         self.assertEqual(player.read(capture),(False,None))
         capture.read.assert_called_once()
 
-    def test_video_panel_shares_metrics_and_adds_source_fps_and_position(self):
-        with patch('cv2.putText') as text:
-            draw_webcam_stats(np.zeros((480,640,3),np.uint8),'hog',29.7,1,42.5,
-                video_seconds=2.1,total_seconds=4.,source_fps=30.)
-        lines = [call.args[1] for call in text.call_args_list]
-        self.assertEqual(lines,['HOG | FPS: 29.7 (src 30.0)',
-            'Analysis: 42.5 ms | Faces: 1','640x480 | Video: 2.1/4.0s'])
-
     def test_offline_analysis_uses_media_sampling_and_tracks_all_frames(self):
         frame = np.random.default_rng(92).integers(0,255,(240,320,3),dtype=np.uint8)
         result = FaceResult((100,80,220,220),(),'Mask','Unknown','LBP')
@@ -122,6 +114,7 @@ class VideoPlaybackTests(unittest.TestCase):
             def detect(self,frame): return []
         displayed = []
         def show(*args):
+            self.assertTrue(np.all(args[1] == 80))
             displayed.append(True)
             if len(displayed)==2:
                 self.assertTrue(started.wait(1))
@@ -137,7 +130,7 @@ class VideoPlaybackTests(unittest.TestCase):
                      patch('realtime.VideoDetector',side_effect=AssertionError('Preview must use worker')), \
                      patch.multiple(cv2, namedWindow=DEFAULT, resizeWindow=DEFAULT,
                                     getWindowProperty=Mock(return_value=1),
-                                    getWindowImageRect=Mock(return_value=(0,0,320,120))), \
+                                    getWindowImageRect=Mock(return_value=(0,0,640,480))), \
                      patch('cv2.imshow',side_effect=show),patch('cv2.waitKey',return_value=0), \
                      patch('cv2.destroyAllWindows'),contextlib.redirect_stdout(io.StringIO()):
                     self.assertEqual(run(parse_args(['--source',str(source),'--max-frames','2'])),0)

@@ -522,6 +522,19 @@ class LiveMaskDetector:
                 # it with eye-gap estimates lost glasses and the second person.
                 detected_faces = (self.analyzer.detect(frame,pose_angles=pose_angles) if lbp_poses
                                   else self.analyzer.detect(frame))
+                if not detected_faces and not results and self.analyzer.method == 'lbp':
+                    # CLAHE lifts the face locally when a bright background
+                    # dominates the normal webcam histogram. Use one small
+                    # view, and leave the original image for display/tracking.
+                    if max(width, height) > 320:
+                        ratio = 320 / max(width, height)
+                        shadow_view = cv2.resize(frame, (max(1, round(width * ratio)),
+                                                         max(1, round(height * ratio))),
+                                                 interpolation=cv2.INTER_AREA)
+                    else:
+                        shadow_view = frame
+                    recovered = self.analyzer.low_light_faces(shadow_view)
+                    detected_faces = scale_results(recovered, shadow_view.shape, frame.shape)
                 if not detected_faces and width > 400:
                     # Cascade pyramids can miss a face at one sampling scale.
                     # Retain the old 400px view as a bounded miss-only fallback.

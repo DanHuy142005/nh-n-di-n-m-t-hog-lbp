@@ -10,7 +10,6 @@ import numpy as np
 
 from main import open_webcam, parse_args, run
 from realtime import WebcamDetector
-from utils import draw_overlay, draw_webcam_stats
 
 
 class WebcamStartupTests(unittest.TestCase):
@@ -132,6 +131,7 @@ class WebcamStartupTests(unittest.TestCase):
                     def detect(self,frame): return []
                 def show(*args):
                     self.assertFalse(release.is_set())
+                    self.assertFalse(args[1].any())
                     release.set()
                 try:
                     with patch('main.open_webcam',return_value=(capture,first)), \
@@ -149,29 +149,6 @@ class WebcamStartupTests(unittest.TestCase):
                     capture.release.assert_called_once()
                 finally:
                     release.set()
-
-    def test_comparison_panel_is_compact_and_face_boxes_still_have_no_text(self):
-        frame = np.full((480,640,3),140,np.uint8)
-        with patch('cv2.putText',wraps=cv2.putText) as text:
-            draw_overlay(frame,[(300,150,450,350)],'lbp',30)
-            text.assert_not_called()
-            draw_webcam_stats(frame,'lbp',28.5,2,56.2,.65)
-            lines = [call.args[1] for call in text.call_args_list]
-        self.assertEqual(len(lines),3)
-        self.assertEqual(lines[0],'LBP | FPS: 28.5')
-        self.assertIn('Analysis: 56.2 ms | Faces: 2',lines)
-        self.assertIn('640x480 | Start: 0.65s',lines)
-        self.assertTrue(np.all(frame[80:130] == 140))
-        self.assertTrue(np.all(frame[:75,330:] == 140))
-
-    def test_loading_metrics_do_not_invent_timing(self):
-        with patch('cv2.putText') as text:
-            draw_webcam_stats(np.zeros((120,240,3),np.uint8),'hog',None,0,loading=True)
-        lines = [call.args[1] for call in text.call_args_list]
-        self.assertEqual(lines[0],'HOG | FPS: --')
-        self.assertIn('loading...',lines[1])
-        self.assertNotIn('0.0 ms',lines[1])
-
 
 if __name__ == '__main__':
     unittest.main()
