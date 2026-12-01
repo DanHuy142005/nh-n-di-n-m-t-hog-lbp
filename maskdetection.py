@@ -29,6 +29,8 @@ class FaceResult:
     quad: tuple = ()
     from_tracking: bool = False
     track_id: int | None = None
+    score: float | None = None
+    score_source: str | None = None
 
 
 def overlap(a, b):
@@ -103,45 +105,85 @@ def oronasal_eye_region_comparison(face):
     return "Unknown", ratio
 
 
-def glasses_detection(face, eyes):
-    """Estimate frame evidence around eyes; eye detections alone do not mean glasses.
+def _paired_lens_rims(gray):
+    """Recover two aligned lens outlines in a normalized, low-contrast face crop."""
+    enhanced = cv2.createCLAHE(clipLimit=2.0,tileGridSize=(6,6)).apply(gray)
+    # Check nearby edge strengths and bridge small gaps caused by reflections.
+    # Compare the lower edges, which are less likely to merge with eyebrows.
+    for threshold, gap in ((22,5),(20,5),(24,7),(30,5)):
+        edges = cv2.Canny(enhanced,threshold,2.5*threshold)
+        closed = cv2.morphologyEx(edges,cv2.MORPH_CLOSE,np.ones((gap,gap),np.uint8))
+        contours, _ = cv2.findContours(closed,cv2.RETR_LIST,cv2.CHAIN_APPROX_SIMPLE)
+        rims = []
+        for contour in contours:
+            x,y,w,h = cv2.boundingRect(contour)
+            if (44 <= w <= 103 and 24 <= h <= 76 and 1.05 <= w/h <= 3.1
+                    and 23 <= y <= 109 and 73 <= y+h <= 151
+                    and cv2.contourArea(contour) >= .50*w*h):
+                rims.append((x,y,w,h))
+        for (x1,y1,w1,h1), (x2,y2,w2,h2) in combinations(sorted(rims),2):
+            center1,center2 = x1+w1/2,x2+w2/2
+            if (center1 < 116 and center2 > 124 and abs((center1+center2)/2-120) <= 20
+                    and 7 <= x2-x1-w1 <= 43 and .65 <= w1/w2 <= 1/.65
+                    and .55 <= h1/h2 <= 1/.55 and abs(y1+h1-y2-h2) <= 12):
+                return True
+    return False
 
-    Return question-mark labels because there is no labelled eyewear classifier
-    in the supplied files. Small faces or missing eye pairs remain Unknown.
-    """
-    if min(face.shape[:2]) < 60:
+
+def glasses_detection(face, eyes):
+    """Look for a bridge and rim evidence around the eyes."""
+    if min(face.shape[:2]) < (48 if len(eyes) == 2 else 60):
         return "Unknown"
     height, width = face.shape[:2]
     scale_x, scale_y = 240/width, 240/height
     gray = cv2.cvtColor(cv2.resize(face, (240, 240)), cv2.COLOR_BGR2GRAY)
     gray = cv2.GaussianBlur(gray, (3, 3), 0)
-    edges = cv2.Canny(gray, 40, 100)
+    edges = cv2.Canny(gray, 30, 75)
     if len(eyes) == 2:
         centers = sorted(((a+c)*scale_x/2, (b+d)*scale_y/2) for a,b,c,d in eyes)
     else:
-        # A face cascade can still locate a face when thick frames hide the eyes.
+        # Without a verified eye pair, only strong bilateral evidence counts.
         centers = [(65, 88), (175, 88)]
     (lx, ly), (rx, ry) = centers
     distance = rx-lx
-    cy = (ly+ry)/2
-    xa, xb = max(0, round(lx+distance*.30)), min(240, round(rx-distance*.30))
-    ya, yb = max(0, round(cy-distance*.18)), min(240, round(cy+distance*.22))
+    cx, cy = (lx+rx)/2, (ly+ry)/2
+    if distance < 48:
+        return "Unknown"
+    xa, xb = max(0, round(lx+distance*.29)), min(240, round(rx-distance*.29))
+    # A mask seam is usually below the bridge. Also require the line to
+    # reach the centre of the face so edges on one side cannot qualify.
+    ya, yb = max(0, round(cy-distance*.22)), min(240, round(cy+distance*.11))
     bridge = edges[ya:yb, xa:xb]
-    lines = cv2.HoughLinesP(bridge, 1, np.pi/180, threshold=7,
+    lines = cv2.HoughLinesP(bridge, 1, np.pi/180, threshold=6,
                            minLineLength=max(7, round(distance*.12)), maxLineGap=3)
-    bridge_line = lines is not None and any(
-        abs(int(y2)-int(y1)) < .5*abs(int(x2)-int(x1))
-        for x1,y1,x2,y2 in lines[:, 0])
-    # Look below the pupils for both lens rims; eyebrows lie above this band.
-    evidence = []
-    for cx, ey in centers:
-        xa, xb = max(0, round(cx-distance*.48)), min(240, round(cx+distance*.48))
-        ya, yb = max(0, round(ey+distance*.18)), min(240, round(ey+distance*.65))
-        region = edges[ya:yb, xa:xb]
-        evidence.append(float(np.mean(region > 0)) if region.size else 0)
-    if bridge_line and min(evidence) > .018:
+    span = max((abs(int(x2)-int(x1))/distance for x1,y1,x2,y2 in lines[:,0]
+                if abs(int(y2)-int(y1)) < .6*abs(int(x2)-int(x1))
+                and min(x1,x2)+xa < cx+.08*distance and max(x1,x2)+xa > cx-.08*distance),
+               default=0.) if lines is not None else 0.
+
+    def density(left, top, right, bottom):
+        region = edges[max(0,round(top)):min(240,round(bottom)),
+                       max(0,round(left)):min(240,round(right))]
+        return float(np.mean(region > 0)) if region.size else 0.
+
+    rims, outside = [], []
+    for (x,y), side in zip(centers,(-1,1)):
+        rims.append(density(x-.34*distance,y+.19*distance,x+.34*distance,y+.44*distance))
+        a,b = sorted((x+side*.24*distance,x+side*.55*distance))
+        outside.append(density(a,y-.17*distance,b,y+.32*distance))
+
+    paired = len(eyes) == 2
+    linked = span >= .12 and min(rims) >= .019 and (min(outside) >= .04 or span >= .20)
+    outlined = min(rims) >= .04 and min(outside) >= .075
+    # In an angled view one clear lens plus a centred bridge can be visible,
+    # while the far lens is nearly edge-on.
+    one_lens = span >= .11 and any(rim >= .06 and edge >= .055 for rim,edge in zip(rims,outside))
+    if (paired and (linked or outlined or one_lens)) or (not paired and span >= .16 and linked and min(outside) >= .03):
         return "Glasses?"
-    if len(eyes) == 2 and not bridge_line and max(evidence) < .025:
+    if _paired_lens_rims(gray):
+        return "Glasses?"
+    if paired and span < .12 and ((min(outside) < .04 and max(rims) < .065) or
+                                  (max(rims) < .037 and min(outside) < .065)):
         return "No glasses?"
     return "Unknown"
 
@@ -275,7 +317,7 @@ class MaskDetector:
         return all(all(any(overlap(eye,other) > .3 for other in group) for group in detected) for eye in pair)
 
     def profile_faces(self, frame, gray, region=None, occupied=(), occupied_eyes=(),
-                      angles=None, head_regions=None):
+                      angles=None, head_regions=None, *, classify_attributes=True):
         if self.method != "lbp" or not self.config.enable_profile:
             return []
         if head_regions is None:
@@ -293,12 +335,14 @@ class MaskDetector:
             # Frontal skin/eyeglass heuristics are not calibrated for a side
             # view. Keep a real face box without inventing attribute labels.
             mask,glasses,ratio = 'Unknown','Unknown',None
-            if result.source.startswith('LBP Rotated') and result.quad:
+            if classify_attributes and result.source.startswith('LBP Rotated') and result.quad:
                 face,local_eyes = aligned_face(frame,result.quad,result.eyes)
                 mask,ratio = oronasal_eye_region_comparison(face)
                 glasses = glasses_detection(face,local_eyes)
+            score = result.score if self.config.report_scores and result.source != 'LBP Rotated Eyes' else None
             results.append(FaceResult(result.box,result.eyes,mask,glasses,result.source,
-                                      ratio,result.angle,result.quad))
+                                      ratio,result.angle,result.quad,score=score,
+                                      score_source=result.source if score is not None else None))
         return results
 
     def enhanced_hog_faces(self, frame):
@@ -340,17 +384,24 @@ class MaskDetector:
         if gray is None:
             gray = detection_view(frame,self.method)[1]
         config = config or self.config
-        raw = self.haar_alt.detectMultiScale(gray,scaleFactor=config.scale_factor,
-            minNeighbors=max(4,config.min_neighbors),minSize=config.min_size)
+        options = dict(scaleFactor=config.scale_factor, minNeighbors=max(4,config.min_neighbors),
+                       minSize=config.min_size)
+        if config.report_scores:
+            raw, _, scores = self.haar_alt.detectMultiScale3(gray, outputRejectLevels=True, **options)
+        else:
+            raw = self.haar_alt.detectMultiScale(gray, **options)
+            scores = [None] * len(raw)
         found = []
-        for x,y,w,h in raw:
+        for (x,y,w,h),score in zip(raw,scores):
             box = tuple(map(int,(x,y,x+w,y+h)))
             if not valid_face_box(box,gray.shape,config.min_size) or not face_texture(gray,box):
                 continue
             eyes = self._eyes(gray,box)
             if not eyes or (len(eyes)<2 and not allow_single and not self._video_pair_support(gray,box,eyes)):
                 continue
-            found.append(FaceResult(box,eyes,'Unknown','Unknown','Haar Alt2'))
+            found.append(FaceResult(box,eyes,'Unknown','Unknown','Haar Alt2',
+                                    score=float(score) if score is not None else None,
+                                    score_source='Haar Alt2' if score is not None else None))
         return found
 
     def low_light_faces(self, frame):
@@ -373,7 +424,7 @@ class MaskDetector:
         return found
 
     def detect(self, frame, gray=None, pose_angles=None, small_faces=False, recover_eyes=True,
-               primary_only=False):
+               primary_only=False, *, classify_attributes=True):
         detection_frame = frame
         if self.config.video_mode:
             detection_frame,gray = detection_view(frame,self.method)
@@ -385,8 +436,11 @@ class MaskDetector:
                 min_size=tuple(20 if value == 24 else value for value in config.min_size),
                 upsample=max(1,config.upsample) if self.method == 'hog' else config.upsample)
         height, width = gray.shape[:2]
-        candidates = [(box, self.method.upper()) for box in
-                      detect_faces(gray, self.face, self.method, config, frame=detection_frame,include_profiles=False)]
+        primary = detect_faces(gray, self.face, self.method, config, frame=detection_frame,
+                               include_profiles=False, with_scores=config.report_scores)
+        native = primary if config.report_scores else [(box,None) for box in primary]
+        candidates = [(box, self.method.upper()) for box, _ in native]
+        scores = {box: (score, self.method.upper()) for box, score in native if score is not None}
         if primary_only:
             raw,weights = [],[]
         else:
@@ -400,10 +454,14 @@ class MaskDetector:
                              if overlap(box, other) > .45), None)
             if matching is None:
                 candidates.append((box, "Haar"))
+                if config.report_scores:
+                    scores[box] = (weight, "Haar")
             else:
                 other = candidates[matching][0]
                 if weight >= 5 and (box[2]-box[0])*(box[3]-box[1]) > 1.5*(other[2]-other[0])*(other[3]-other[1]):
                     candidates[matching] = (box, "Haar")
+                    if config.report_scores:
+                        scores[box] = (weight, "Haar")
 
         # Validate frontal-face proposals before they can suppress recovery from
         # eyes. A false detection on a mask/nose must not hide the actual face.
@@ -461,6 +519,8 @@ class MaskDetector:
                 else:
                     candidates[match] = (box,source)
                 eye_cache[box] = eyes
+                if alternative.score is not None:
+                    scores[box] = (alternative.score, alternative.score_source)
 
         # Recover covered faces from validated head ROIs, never scene-wide eyes.
         recovery_eyes = {}
@@ -490,16 +550,20 @@ class MaskDetector:
 
         results = []
         for box, source in candidates:
-            x1, y1, x2, y2 = box
-            face = frame[y1:y2, x1:x2]
             eyes = recovery_eyes[box] if source == "Eyes" else eye_cache[box]
-            mask, ratio = oronasal_eye_region_comparison(face)
-            local_eyes = tuple((a-x1,b-y1,c-x1,d-y1) for a,b,c,d in eyes)
-            glasses = glasses_detection(face, local_eyes)
-            results.append(FaceResult(box, eyes, mask, glasses, source, ratio))
+            mask, glasses, ratio = 'Unknown', 'Unknown', None
+            if classify_attributes:
+                x1, y1, x2, y2 = box
+                face = frame[y1:y2, x1:x2]
+                mask, ratio = oronasal_eye_region_comparison(face)
+                local_eyes = tuple((a-x1,b-y1,c-x1,d-y1) for a,b,c,d in eyes)
+                glasses = glasses_detection(face, local_eyes)
+            score, score_source = scores.get(box, (None, None))
+            results.append(FaceResult(box, eyes, mask, glasses, source, ratio,
+                                      score=score, score_source=score_source))
         if not primary_only:
             results.extend(self.profile_faces(frame,gray,occupied=[r.box for r in results],
                 occupied_eyes=[eye for r in results for eye in r.eyes],angles=pose_angles,
-                head_regions=head_regions))
+                head_regions=head_regions,classify_attributes=classify_attributes))
         kept = suppress_boxes([r.box for r in results])
         return [r for r in results if r.box in kept]

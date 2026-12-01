@@ -42,6 +42,26 @@ class MaskDetectionTests(unittest.TestCase):
         self.assertEqual(glasses_detection(face, ()), "Unknown")
         self.assertEqual(self.detector.detect(np.zeros((120, 160, 3), np.uint8)), [])
 
+    def test_mask_seam_is_not_a_glasses_bridge(self):
+        face = np.full((240,240,3),(100,150,200),np.uint8)
+        eyes = ((53,63,87,97),(153,63,187,97))
+        seam = np.array([[0,120],[72,119],[120,103],[169,119],[239,120],[239,239],[0,239]])
+        cv2.fillConvexPoly(face,seam,(225,229,231))
+        self.assertNotEqual(glasses_detection(face,eyes),"Glasses?")
+
+        cv2.ellipse(face,(70,80),(42,31),0,0,360,(35,35,35),3)
+        cv2.ellipse(face,(170,80),(42,31),0,0,360,(35,35,35),3)
+        cv2.line(face,(110,78),(130,78),(35,35,35),3)
+        self.assertEqual(glasses_detection(face,eyes),"Glasses?")
+
+    def test_dim_glasses_with_no_eye_pair_or_visible_bridge(self):
+        face = np.full((240,240,3),(82,92,102),np.uint8)
+        cv2.ellipse(face,(68,106),(39,27),0,0,360,(64,74,84),2,cv2.LINE_AA)
+        self.assertEqual(glasses_detection(face,()),"Unknown")
+        cv2.ellipse(face,(173,104),(37,25),0,0,360,(64,74,84),2,cv2.LINE_AA)
+        self.assertEqual(glasses_detection(face,()),"Glasses?")
+        self.assertEqual(glasses_detection(face,((49,86,85,123),)),"Glasses?")
+
     def test_unicode_image_io_and_metadata(self):
         with tempfile.TemporaryDirectory() as tmp:
             directory = Path(tmp) / "Ảnh kiểm thử"

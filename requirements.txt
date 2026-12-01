@@ -1,4 +1,5 @@
 opencv-python==4.12.0.88
+scenedetect==0.6.7.1
 numpy==2.2.6
 dlib-bin==20.0.1.post1; sys_platform == "win32"
 dlib==20.0.1; sys_platform != "win32"

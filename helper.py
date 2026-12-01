@@ -66,6 +66,7 @@ class VideoPaths:
     def __init__(self):
         self.temporary = None
         self.outputs = []
+        self.input_count = 0
 
     def _directory(self):
         if self.temporary is None:
@@ -79,7 +80,8 @@ class VideoPaths:
         if not isinstance(value, str) or os.name != "nt" or value.isascii():
             return value
         original = Path(value).resolve()
-        staged = self._directory() / ("input" + original.suffix)
+        self.input_count += 1
+        staged = self._directory() / f"input-{self.input_count}{original.suffix}"
         try:
             os.link(original, staged)
         except OSError:
@@ -89,7 +91,7 @@ class VideoPaths:
     def output(self, path):
         if os.name != "nt" or str(path).isascii():
             return path
-        staged = self._directory() / ("output" + path.suffix)
+        staged = self._directory() / f"output-{len(self.outputs)+1}{path.suffix}"
         self.outputs.append((staged, path))
         return staged
 

@@ -18,6 +18,7 @@ class DetectorConfig:
     video_mode: bool = False
     video_detect_width: int = 960
     redetect_interval: float = .6
+    report_scores: bool = False
 
 
 def detection_view(frame, method):
@@ -41,15 +42,22 @@ def load_detector(method: str, cascade_path: Path) -> object:
     return LBPDetector(cascade_path)
 
 def detect_faces(gray: np.ndarray, detector: object, method: str,
-                 config: DetectorConfig, frame=None, include_profiles=True) -> list[tuple[int, int, int, int]]:
+                 config: DetectorConfig, frame=None, include_profiles=True, *, with_scores=False):
     height, width = gray.shape[:2]
     if method == "lbp":
-        raw = detector.detectMultiScale(gray, scaleFactor=config.scale_factor,
-            minNeighbors=config.min_neighbors, minSize=config.min_size)
+        options = dict(scaleFactor=config.scale_factor, minNeighbors=config.min_neighbors,
+                       minSize=config.min_size)
+        if with_scores and isinstance(detector, LBPDetector):
+            raw, _, scores = detector.frontal.detectMultiScale3(gray, outputRejectLevels=True, **options)
+        else:
+            raw = detector.detectMultiScale(gray, **options)
+            scores = [None] * len(raw)
         boxes = [(int(x), int(y), int(x)+int(w), int(y)+int(h)) for x,y,w,h in raw]
         if include_profiles and config.enable_profile and isinstance(detector,LBPDetector):
             raw_gray = cv2.cvtColor(frame,cv2.COLOR_BGR2GRAY) if frame is not None else None
-            boxes.extend(result.box for result in detector.pose_candidates(gray,config,rotation_gray=raw_gray))
+            poses = detector.pose_candidates(gray,config,rotation_gray=raw_gray)
+            boxes.extend(pose.box for pose in poses)
+            scores = [*scores, *(p.score if p.source != 'LBP Rotated Eyes' else None for p in poses)]
     elif method == "hog":
         # Match the supplied webcam example: Dlib receives RGB, while OpenCV
         # face/eye cascades and the rest of the pipeline continue using gray.
@@ -59,17 +67,24 @@ def detect_faces(gray: np.ndarray, detector: object, method: str,
         if callable(getattr(type(detector), "run", None)):
             rectangles, scores, _ = detector.run(hog_image, config.upsample,
                                                   min(0.0,config.hog_threshold))
-            rectangles = [r for r, score in zip(rectangles, scores)
-                          if float(score) >= config.hog_threshold]
+            selected = [(r, float(score)) for r, score in zip(rectangles, scores)
+                        if float(score) >= config.hog_threshold]
+            rectangles = [r for r, _ in selected]
+            scores = [score for _, score in selected]
         else:
-            rectangles = detector(hog_image, config.upsample)
+            rectangles = list(detector(hog_image, config.upsample))
+            scores = [None] * len(rectangles)
         boxes = [(int(r.left()), int(r.top()), int(r.right())+1, int(r.bottom())+1)
                  for r in rectangles]
     else:
         raise ValueError(f"Unknown method: {method}")
     clipped = [(max(0,min(width,x1)), max(0,min(height,y1)),
                 max(0,min(width,x2)), max(0,min(height,y2))) for x1,y1,x2,y2 in boxes]
-    return suppress_boxes([b for b in clipped if valid_face_box(b, gray.shape, config.min_size)])
+    kept = suppress_boxes([b for b in clipped if valid_face_box(b, gray.shape, config.min_size)])
+    if not with_scores:
+        return kept
+    score_by_box = dict(zip(clipped, scores))
+    return [(box, float(score_by_box[box]) if score_by_box[box] is not None else None) for box in kept]
 
 
 def valid_face_box(box, shape, minimum=(24,24)):

@@ -1,6 +1,7 @@
 """Frame preprocessing, overlays and session timing."""
 import time
 import math
+from collections import deque
 import cv2
 import numpy as np
 
@@ -80,20 +81,39 @@ def upright_face_box(box, method, quad=()):
     return x,y,x+w,y+h
 
 
-def draw_overlay(frame, boxes, method, fps, results=None):
-    """Draw only orange face rectangles."""
+def recognition_label(mask, glasses):
+    if mask == "Mask":
+        return "mask"
+    if glasses in ("Glasses?", "Glasses"):
+        return "glasses"
+    return "normal"
+
+
+def draw_overlay(frame, boxes, method, fps, results=None, *, show_labels=False):
+    """Draw orange face rectangles and optionally label their lower edges."""
+    height, width = frame.shape[:2]
     for index, (x1,y1,x2,y2) in enumerate(boxes):
         result = results[index] if results is not None else None
         x1,y1,x2,y2 = upright_face_box((x1,y1,x2,y2),method,result.quad if result else ())
         cv2.rectangle(frame,(x1,y1),(x2-1,y2-1),(0,100,255),2,
                       lineType=cv2.LINE_AA if method == 'lbp' else cv2.LINE_8)
+        if show_labels and result is not None:
+            label = recognition_label(result.mask, result.glasses)
+            font, scale, padding = cv2.FONT_HERSHEY_SIMPLEX, .55, 3
+            (tw, th), baseline = cv2.getTextSize(label,font,scale,1)
+            label_width, label_height = tw+2*padding, th+baseline+2*padding
+            left = max(0,min((x1+x2-label_width)//2,width-label_width))
+            top = y2+1 if y2+1+label_height <= height else min(y2-label_height,height-label_height)
+            top = max(0,top)
+            cv2.rectangle(frame,(left,top),(left+label_width-1,top+label_height-1),(21,27,31),-1)
+            cv2.putText(frame,label,(left+padding,top+padding+th),font,scale,(255,255,255),1,cv2.LINE_AA)
     return frame
 
 
 def draw_webcam_stats(frame, method, fps, faces, analysis_ms=None,
                       startup_seconds=None, loading=False, *, video_seconds=None,
                       total_seconds=None, source_fps=None):
-    """Shared compact camera/video panel; never add labels on face boxes."""
+    """Draw the shared compact camera/video status panel."""
     h,w = frame.shape[:2]
     value = f'{fps:.1f}' if fps is not None else '--'
     analysis = ('loading...' if loading else
@@ -199,3 +219,27 @@ class FPSMeter:
     def average(self):
         elapsed = self.end - self.start
         return self.frames / elapsed if self.frames and elapsed > 0 else None
+
+
+class ProcessingFPS:
+    """Publish the rate from the last three seconds of frame timings once a second."""
+
+    def __init__(self, clock=time.perf_counter):
+        self.clock = clock
+        self.samples = deque()
+        self.total = 0.
+        self.next_reading = None
+        self.value = None
+
+    def update(self, duration):
+        now = self.clock()
+        self.samples.append((now,duration))
+        self.total += duration
+        while self.samples[0][0] < now-3:
+            self.total -= self.samples.popleft()[1]
+        if self.next_reading is None:
+            self.next_reading = now+1
+        elif now >= self.next_reading:
+            self.value = len(self.samples)/self.total if self.total > 0 else None
+            self.next_reading = now+1
+        return self.value

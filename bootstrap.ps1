@@ -118,11 +118,12 @@ function Initialize-ProjectEnvironment {
 
 function Test-ProjectDependencies([string]$Executable) {
     $probe = @'
-import cv2, numpy, dlib, tkinter
+import cv2, numpy, dlib, tkinter, scenedetect
 from importlib.metadata import version
 assert version('opencv-python') == '4.12.0.88'
 assert version('numpy') == '2.2.6'
 assert version('dlib-bin') == '20.0.1.post1'
+assert version('scenedetect') == '0.6.7.1'
 dlib.get_frontal_face_detector()
 tkinter.Tcl()
 '@

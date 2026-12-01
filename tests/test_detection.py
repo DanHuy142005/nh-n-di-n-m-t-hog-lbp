@@ -9,11 +9,24 @@ import cv2
 import numpy as np
 from detectors import DetectorConfig, detect_faces, load_detector
 from main import parse_args, resolve_source, validate_output, create_writer, run, main
+from maskdetection import FaceResult
 from utils import FPSMeter, preprocess, draw_overlay
 
 ROOT = Path(__file__).resolve().parents[1]
 
 class DetectionTests(unittest.TestCase):
+    def test_video_labels_follow_the_lower_edge_of_the_orange_boxes(self):
+        image = np.zeros((160,320,3),np.uint8)
+        boxes = [(12,28,60,90),(100,28,148,90),(260,100,314,159)]
+        results = [FaceResult(box,(),mask,glasses,'HOG') for box,(mask,glasses) in zip(boxes,[
+            ('No mask','No glasses?'),('Mask','Glasses?'),('No mask','Glasses?')])]
+        with patch('cv2.putText') as text:
+            draw_overlay(image,boxes,'hog',None,results,show_labels=True)
+        labels = [(call.args[1],call.args[2]) for call in text.call_args_list]
+        self.assertEqual([label for label,_ in labels],['normal','mask','glasses'])
+        self.assertTrue(all(position[1]>boxes[i][3] for i,(_,position) in enumerate(labels[:2])))
+        self.assertLess(labels[2][1][1],image.shape[0])
+
     def test_cli(self):
         args = parse_args([])
         self.assertEqual((args.source, args.method, args.resize_width), ('0','lbp',640))

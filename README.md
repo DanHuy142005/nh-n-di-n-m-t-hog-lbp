@@ -4,19 +4,31 @@ Chương trình nhận diện khuôn mặt qua webcam hoặc video, có hỗ tr�
 
 ## Chạy chương trình
 
-Nhấp đúp `run.bat`, chọn **LBP** hoặc **HOG (Dlib)**, chọn nguồn rồi nhấn **Bắt đầu**.
+Nhấp đúp `run.bat` để mở **Face Studio**. Chọn nguồn và phương pháp, rồi nhấn **Bắt đầu** để xem webcam hoặc video ngay trong vùng **Video**. Ví dụ, nguồn `0` mở webcam mặc định. Dùng **Dừng webcam**, **Dừng video** hoặc **Esc** để dừng. Ảnh tĩnh mở trong cửa sổ riêng.
 
 - Nguồn `0`, `1`... là chỉ số webcam.
 - **Chọn file** để mở video hoặc ảnh.
 - Khẩu trang, kính và hỗ trợ tìm mắt luôn được bật.
 - Nhấn **q/Esc** để dừng webcam/video và trở về cửa sổ chọn.
-- Giao diện không có nút xuất CSV hoặc tùy chọn tắt hỗ trợ kính/mắt.
+- Với file video, chọn **Phân tích video…** hoặc **So sánh HOG/LBP…** và chọn nơi lưu kết quả.
 
 LBP luôn vẽ **hình vuông đứng thẳng**, kể cả khi đầu nghiêng; HOG vẽ hình chữ nhật đứng thẳng. Kích thước hiển thị lấy theo kích thước riêng của đầu thay vì hình chữ nhật bao ngoài ảnh xoay, giúp tránh phình khung do góc nghiêng. Tracking vẫn giữ góc đầu bên trong để theo dõi và phân tích kính/khẩu trang.
 
-Khung cam đánh dấu khuôn mặt. Cửa sổ xem giữ tỷ lệ ảnh khi thay đổi kích thước. Bảng góc trái hiển thị phương pháp, FPS, thời gian phân tích, số mặt, độ phân giải và thời điểm video hoặc thời gian mở webcam. Nếu lượt quét LBP trên webcam bỏ sót mặt trong vùng tối, chương trình thử tăng tương phản cục bộ trên ảnh thu nhỏ và xác nhận vùng mặt bằng hai cascade.
+Video và webcam nằm giữa cửa sổ, bên trái là **Thống kê theo phương pháp** và bên phải là **Nhận diện**. Ba ô dưới vùng xem hiển thị **Hiện tại**, **Cao nhất** và **Tổng track**. Nhãn nhỏ dưới khung cam và trong bảng nhận diện dùng `normal` cho mặt bình thường, `mask` cho mặt đeo khẩu trang và `glasses` cho mặt đeo kính. Nếu cùng phát hiện khẩu trang và kính, chương trình ưu tiên `mask`.
+
+Bảng góc trái của hình xem trước hiển thị phương pháp, FPS, thời gian phân tích, số mặt, độ phân giải và thời điểm video hoặc thời gian mở webcam. Nếu lượt quét LBP trên webcam bỏ sót mặt trong vùng tối, chương trình thử tăng tương phản cục bộ trên ảnh thu nhỏ và xác nhận vùng mặt bằng hai cascade.
 
 Video bắt đầu phát ngay khi hiển thị ảnh đầu. Với HOG, Dlib nạp mô hình trước khi mở hình. Luồng nền phân tích ảnh đầu trong khi video chạy, nên khung mặt có thể xuất hiện sau vài frame. Optical flow theo dõi chuyển động và lượt quét Haar Alt2 hỗ trợ tìm lại mặt khi người trong hình cúi, ngửa hoặc quay đầu.
+
+## Phân tích file video
+
+- **Phân tích video…** chạy phương pháp đang chọn. Giao diện quét nhận diện cách nhau khoảng 0,36 giây theo thời gian video, dùng ảnh dò rộng tối đa 640 px và theo dõi khuôn mặt trên từng frame. Chương trình đọc trước một khung hình trong khi xử lý khung hình hiện tại.
+- **So sánh HOG/LBP…** đọc video một lần và chạy đồng thời hai phương pháp. Hai nửa vùng video hiển thị cùng một khung hình nguồn và tự phát đồng bộ sau khi phân tích xong.
+- **Thống kê theo phương pháp** hiển thị số frame, số mặt hiện tại, mức cao nhất, tổng track và tốc độ xử lý. Bấm vào một hàng trong **Nhận diện** để xem nguồn của điểm gốc.
+- Chọn **Trích xuất ảnh mặt** để lưu ảnh gốc đầu tiên của mỗi track. **Làm mờ mặt trong MP4** làm mờ các vùng đã phát hiện trong video kết quả. Nếu chọn cả hai, thư mục ảnh mặt vẫn chứa ảnh gốc. Các mặt bị bỏ sót có thể còn thấy trong MP4.
+- Thư mục phiên chứa `history.sqlite3`, báo cáo CSV, video MP4 chú thích và ảnh mặt nếu đã chọn trích xuất. MP4 giữ FPS nguồn và chỉ chứa hình.
+
+Mỗi phương pháp giữ ID riêng. [PySceneDetect](https://www.scenedetect.com/docs/0.6.7/api/detectors.html#scenedetect.detectors.content_detector.ContentDetector) phát hiện cắt cảnh, kết thúc track cũ và buộc phát hiện lại ở frame đầu cảnh mới. ID có thể đổi sau khi một người rời cảnh hoặc mất dấu lâu. Phân tích ghi đủ frame đọc được nên thời gian chạy phụ thuộc cấu hình máy và độ phân giải.
 
 ## Mang sang máy Windows khác
 
@@ -38,6 +50,9 @@ Nhật ký thiết lập: `.logs/setup.log`. Nếu khởi động lỗi, chạy 
 
 # Ghi video kết quả vào tên file mới
 ./run.bat --method hog --source video.mp4 --output detected.mp4
+
+# So sánh độc lập, trích ảnh mặt và xuất MP4 làm mờ
+./run.bat --source video.mp4 --report-dir reports/demo --compare --face-crops --blur
 
 # Kiểm tra không mở cửa sổ
 ./run.bat --source video.mp4 --headless --max-frames 60
@@ -62,12 +77,17 @@ Nhật ký thiết lập: `.logs/setup.log`. Nếu khởi động lỗi, chạy 
 | `--output` | Không lưu | Video `.avi`/`.mp4` hoặc ảnh kết quả, dùng tên file mới |
 | `--headless` | Tắt | Chạy không mở cửa sổ OpenCV |
 | `--max-frames N` | Không giới hạn | Dừng sau N khung video |
+| `--report-dir` | Không phân tích | Thư mục trống nhận SQLite, CSV và MP4 |
+| `--compare` | Tắt | So sánh HOG/LBP độc lập, đi cùng `--report-dir` |
+| `--face-crops` / `--blur` | Tắt | Lưu ảnh theo ID / làm mờ vùng mặt trong MP4 phân tích |
 
-Chức năng Dataset/CSV đã được gỡ khỏi chương trình. Các tham số `--dataset`, `--report`, `--save-images` và `--faces-only` không còn được hỗ trợ.
+CSV của Face Studio ghi thống kê, cảnh, từng quan sát và timeline theo file video. Các tham số Dataset cũ `--dataset`, `--report`, `--save-images` và `--faces-only` đã nghỉ dùng.
 
 ## Mã nguồn và model
 
 - `main.py`: giao diện, webcam, video và đầu vào ảnh.
+- `studio.py`: cửa sổ xem webcam, phân tích và phát đồng bộ kết quả HOG/LBP.
+- `video_analysis.py`: chia cảnh, gán ID, SQLite và xuất kết quả.
 - `detectors.py`: LBP chính diện/nghiêng/xoay và adapter HOG.
 - `HOG/detector.py`: gọi bộ phát hiện mặt HOG của Dlib.
 - `maskdetection.py`: hỗ trợ mặt bị che, kính, mắt và ước lượng khẩu trang.

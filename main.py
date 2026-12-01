@@ -37,7 +37,7 @@ def finite_float(value):
 
 
 def parse_args(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--source", default="0")
     parser.add_argument("--method", choices=("lbp", "hog"), default="lbp")
     parser.add_argument("--resize-width", type=nonnegative, default=640)
@@ -55,12 +55,46 @@ def parse_args(argv=None):
     parser.add_argument('--redetect-interval',type=finite_float,default=.6,
                         help='Video full-frame reacquisition interval in seconds')
     parser.add_argument("--output", type=Path)
+    parser.add_argument("--report-dir", type=Path, help="Write a video analysis session to an empty directory")
+    parser.add_argument("--compare", action="store_true", help="Analyze the same video independently with HOG and LBP")
+    parser.add_argument("--face-crops", action="store_true", help="Save the first face crop for each track")
+    parser.add_argument("--blur", action="store_true", help="Blur detected faces in the exported analysis video")
     parser.add_argument("--headless", action="store_true", help="Process without opening an OpenCV window")
     parser.add_argument("--max-frames", type=positive, help="Stop after N video frames")
     args = parser.parse_args(argv)
     if args.redetect_interval <= 0:
         parser.error('--redetect-interval must be > 0')
+    if (args.compare or args.face_crops or args.blur) and args.report_dir is None:
+        parser.error('--compare, --face-crops and --blur require --report-dir')
+    if args.report_dir is not None and (args.source.isdecimal() or args.output is not None):
+        parser.error('--report-dir requires a video file and writes its own MP4 output')
     return args
+
+
+def detector_config(args):
+    from detectors import DetectorConfig
+    return DetectorConfig(args.scale_factor,args.min_neighbors,tuple(args.min_size),
+                          args.upsample,args.hog_threshold,not args.frontal_only,
+                          video_detect_width=args.video_detect_width,
+                          redetect_interval=args.redetect_interval)
+
+
+def run_analysis(args):
+    import sqlite3
+    from threading import Event
+    try:
+        from video_analysis import analyze_video
+        methods = ("hog","lbp") if args.compare else (args.method,)
+        result = analyze_video(args.source,args.report_dir,methods,config=detector_config(args),
+                               width=args.resize_width,crops=args.face_crops,blur=args.blur,
+                               cancel=Event(),max_frames=args.max_frames)
+        print(f"Analysis saved: {result}")
+        return 0
+    except KeyboardInterrupt:
+        return 130
+    except (OSError,RuntimeError,ValueError,ImportError,sqlite3.Error) as exc:
+        print(f"Analysis error: {exc}",file=sys.stderr)
+        return 1
 
 
 def resolve_source(value):
@@ -134,13 +168,12 @@ def open_webcam(index):
     raise RuntimeError(f'Cannot open/read webcam: {index}')
 
 
-def run(args):
+def run(args, *, frame_sink=None, stop_event=None, fps_sink=None, show_face_details=True):
     startup_at = time.perf_counter()
     try:
         import cv2
-        from detectors import DetectorConfig
         from utils import (preprocess, draw_overlay, draw_webcam_stats, FPSMeter,
-                           PreviewWindow, VideoPlayback)
+                           PreviewWindow, VideoPlayback, ProcessingFPS)
         from helper import IMAGE_EXTENSIONS, read_image, write_image, VideoPaths
         from maskdetection import MaskDetector
     except ImportError as exc:
@@ -156,12 +189,13 @@ def run(args):
     preview = None
     previous_cv_threads = None
     try:
-        config = DetectorConfig(args.scale_factor, args.min_neighbors, tuple(args.min_size),
-                                args.upsample,args.hog_threshold,not args.frontal_only)
+        config = detector_config(args)
         source = resolve_source(args.source)
         is_camera = isinstance(source,int)
         is_image = isinstance(source,str) and Path(source).suffix.lower() in IMAGE_EXTENSIONS
         is_video = isinstance(source,str) and not is_image
+        if frame_sink is not None and is_image:
+            raise ValueError("The embedded preview accepts webcam or video")
         if is_camera or is_video:
             # Decode, tracking and the detector run concurrently. Letting each
             # small OpenCV operation claim every core stalls the display thread.
@@ -218,7 +252,10 @@ def run(args):
             else:
                 stream_detector = VideoDetector(factory,args.method)
         meter = FPSMeter()
+        processing_fps = ProcessingFPS() if fps_sink is not None else None
         while True:
+            if stop_event is not None and stop_event.is_set():
+                break
             if initial_frame is not None:
                 ret,frame = True,initial_frame
                 initial_frame = None
@@ -254,10 +291,11 @@ def run(args):
                 results = (stream_detector.process(frame,detection_frame) if is_video
                            else stream_detector.process(frame))
             boxes = [r.box for r in results]
-            frame = draw_overlay(frame, boxes, args.method, meter.fps,results)
+            frame = draw_overlay(frame, boxes, args.method, meter.fps,results,show_labels=show_face_details)
             if not args.headless:
                 stats = stream_detector.stats()
-                draw_webcam_stats(frame,args.method,meter.fps or meter.average,len(boxes),
+                displayed_fps = (processing_fps.value if processing_fps is not None else meter.fps or meter.average)
+                draw_webcam_stats(frame,args.method,displayed_fps,len(boxes),
                     stats['analysis_ms'],first_frame_seconds,stats['loading'],
                     video_seconds=playback.position_seconds if playback else None,
                     total_seconds=playback.total_seconds if playback else None,
@@ -268,7 +306,20 @@ def run(args):
                     writer = create_writer(cv2, writer_output, capture, frame)
                 writer.write(frame)
             key = 0
-            if not args.headless:
+            if fps_sink is not None:
+                fps_sink(args.method,playback.fps if playback else None,processing_fps.update(duration))
+            if frame_sink is not None:
+                frame_sink(frame, results)
+                if first_video_sample is not None:
+                    playback.started = playback.clock()
+                    stream_detector.process(first_video_sample,detection_frame)
+                if playback is not None:
+                    delay = playback.delay_ms()/1000
+                    if stop_event is None:
+                        time.sleep(delay)
+                    else:
+                        stop_event.wait(delay)
+            elif not args.headless:
                 if preview is None:
                     preview = PreviewWindow("Face Detection", frame)
                 if not preview.show(frame):
@@ -313,10 +364,11 @@ def run(args):
                 status = 1
         if previous_cv_threads is not None:
             cv2.setNumThreads(previous_cv_threads)
-        try:
-            cv2.destroyAllWindows()
-        except cv2.error as exc:
-            print(f"Window cleanup warning: {exc}", file=sys.stderr)
+        if frame_sink is None:
+            try:
+                cv2.destroyAllWindows()
+            except cv2.error as exc:
+                print(f"Window cleanup warning: {exc}", file=sys.stderr)
         count = meter.frames if meter else 0
         average = f"{meter.average:.2f}" if meter and meter.average is not None else "N/A"
         face_average = f"{faces/count:.2f}" if count else "N/A"
@@ -340,59 +392,27 @@ def run(args):
 
 
 def launch_app():
-    """Choose a detector and launch a local source without CLI arguments."""
+    """Open Face Studio and keep the existing live preview available."""
     import contextlib
     import io
     import tkinter as tk
-    from tkinter import filedialog, messagebox, ttk
-    from threading import Thread
+    from tkinter import messagebox
+    from studio import VideoStudio
 
     try:
         root = tk.Tk()
     except tk.TclError as exc:
         print(f"Cannot open settings window: {exc}", file=sys.stderr)
         return 1
-    root.title("Phát hiện khuôn mặt · Khẩu trang · Kính")
-    def warm_runtime():
-        # Import CPU libraries while the source picker is open. Never open the
-        # webcam before Start; run() still reports any dependency error normally.
-        try:
-            import cv2
-            import realtime
-        except ImportError:
-            pass
-    Thread(target=warm_runtime,name='runtime-imports',daemon=True).start()
-    root.resizable(False, False)
-    panel = ttk.Frame(root, padding=20)
-    panel.grid()
-    method = tk.StringVar(value="lbp")
-    source = tk.StringVar(value="0")
-    ttk.Label(panel, text="Chọn phương pháp", font=("Segoe UI", 13, "bold")).grid(
-        row=0, column=0, columnspan=3, sticky="w", pady=(0,12))
-    ttk.Radiobutton(panel, text="LBP", variable=method, value="lbp").grid(row=1,column=0,sticky="w")
-    ttk.Radiobutton(panel, text="HOG (Dlib)", variable=method, value="hog").grid(row=1,column=1,sticky="w")
-    ttk.Label(panel, text="Webcam (0, 1...) hoặc đường dẫn ảnh/video:").grid(
-        row=2,column=0,columnspan=3,sticky="w",pady=(12,4))
-    ttk.Entry(panel, textvariable=source, width=42).grid(row=3,column=0,columnspan=2,sticky="ew")
 
-    def browse():
-        path = filedialog.askopenfilename(parent=root, title="Chọn ảnh hoặc video",
-            filetypes=[("Ảnh và video", "*.jpg *.jpeg *.png *.bmp *.webp *.mp4 *.avi *.mov *.mkv"), ("Tất cả", "*.*")])
-        if path:
-            source.set(path)
-
-    ttk.Button(panel, text="Chọn file", command=browse).grid(row=3,column=2,padx=(8,0))
-    ttk.Label(panel, text="Khung cam đánh dấu khuôn mặt. Webcam/video có thông số góc trái.\n"
-              "Nhấn q/Esc để quay lại; ảnh tĩnh: nhấn phím bất kỳ.").grid(
-                  row=4,column=0,columnspan=3,sticky="w",pady=12)
-
-    def start():
-        value = source.get().strip()
-        if not value:
-            messagebox.showerror("Thiếu nguồn", "Nhập chỉ số webcam hoặc chọn ảnh/video.", parent=root)
+    def preview(source, method, *, frame_sink=None, stop_event=None, fps_sink=None):
+        if not source:
+            messagebox.showerror("Thi?u ngu?n", "Nh?p ch? s? webcam ho?c ch?n ?nh/video.", parent=root)
             return
-        arguments = ["--source", value, "--method", method.get()]
-        args = parse_args(arguments)
+        args = parse_args(["--source",source,"--method",method])
+        if frame_sink is not None:
+            return run(args,frame_sink=frame_sink,stop_event=stop_event,fps_sink=fps_sink,
+                       show_face_details=False)
         errors = io.StringIO()
         root.withdraw()
         try:
@@ -403,11 +423,10 @@ def launch_app():
         if errors.getvalue():
             print(errors.getvalue(), file=sys.stderr, end="")
         if status:
-            messagebox.showerror("Không chạy được", errors.getvalue() or
-                "Không thể mở nguồn hoặc detector. Kiểm tra môi trường cài đặt.", parent=root)
+            messagebox.showerror("Kh?ng ch?y ???c", errors.getvalue() or
+                "Kh?ng th? m? ngu?n ho?c detector.", parent=root)
 
-    ttk.Button(panel, text="Bắt đầu", command=start).grid(row=5,column=0,columnspan=2,sticky="ew")
-    ttk.Button(panel, text="Thoát", command=root.destroy).grid(row=5,column=2,padx=(8,0))
+    VideoStudio(root,preview)
     root.mainloop()
     return 0
 
@@ -415,11 +434,12 @@ def launch_app():
 def main(argv=None):
     arguments = list(sys.argv[1:] if argv is None else argv)
     if arguments:
-        return run(parse_args(arguments))
+        args = parse_args(arguments)
+        return run_analysis(args) if args.report_dir else run(args)
     try:
         return launch_app()
     except ImportError as exc:
-        print(f"Missing GUI dependency: {exc}. Install Python with Tcl/Tk support.", file=sys.stderr)
+        print(f"Missing GUI dependency: {exc}. Install requirements.txt and Python with Tcl/Tk.", file=sys.stderr)
         return 1
 
 

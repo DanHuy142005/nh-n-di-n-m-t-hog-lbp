@@ -1,6 +1,10 @@
-"""The source picker always starts the full detector and has no CSV controls."""
+"""The studio keeps the original preview and exposes video analysis separately."""
 import unittest
-from unittest.mock import patch
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Event
+import time
+from unittest.mock import Mock, patch
 
 from main import launch_app, parse_args
 
@@ -13,7 +17,8 @@ class AppInterfaceTests(unittest.TestCase):
         self.assertFalse(hasattr(args,'report'))
         self.assertFalse(hasattr(args,'save_images'))
 
-    def test_picker_has_no_support_toggle_or_csv_button_and_starts_hog(self):
+    def test_picker_exposes_analysis_and_still_starts_hog_preview(self):
+        import numpy as np
         import tkinter as tk
         from tkinter import ttk
         try:
@@ -21,28 +26,137 @@ class AppInterfaceTests(unittest.TestCase):
         except tk.TclError as exc:
             self.skipTest(f'Tk display unavailable: {exc}')
         root.withdraw()
+        started = Event()
+
+        def open_camera(args, *, frame_sink, stop_event, fps_sink, show_face_details):
+            frame = np.zeros((72,96,3),np.uint8)
+            fps_sink(args.method,None,20.)
+            frame_sink(frame,())
+            frame_sink(frame,(object(),))
+            started.set()
+            return 0
         def descendants(widget):
             return [child for item in widget.winfo_children()
                     for child in [item,*descendants(item)]]
         def inspect():
             widgets=descendants(root)
-            self.assertFalse(any(isinstance(w,ttk.Checkbutton) for w in widgets))
+            self.assertEqual({str(w.cget('text')) for w in widgets if isinstance(w,ttk.Checkbutton)},
+                             {'Làm mờ mặt trong MP4'})
             buttons=[w for w in widgets if isinstance(w,ttk.Button)]
-            self.assertEqual({str(w.cget('text')) for w in buttons},{'Chọn file','Bắt đầu','Thoát'})
+            captions = {str(w.cget('text')) for w in buttons}
+            self.assertTrue({'Chọn file','Bắt đầu','Thoát','Lưu video kết quả…','So sánh HOG/LBP…'} <= captions)
+            self.assertTrue({'Mở lịch sử','Mở CSV / MP4','Chụp frame'}.isdisjoint(captions))
+            labels = {str(w.cget('text')) for w in widgets if isinstance(w,ttk.Label)}
+            self.assertTrue({'Phương pháp','Thông tin video','Định dạng','Độ phân giải',
+                             'FPS gốc','Thời lượng','Tổng frame','Frame đã xử lý','Thuật toán đang dùng'} <= labels)
             hog=next(w for w in widgets if isinstance(w,ttk.Radiobutton) and w.cget('value')=='hog')
             hog.invoke()
-            next(w for w in buttons if w.cget('text')=='Bắt đầu').invoke()
+            studio_start = next(w for w in buttons if w.cget('text')=='Bắt đầu')
+            studio_start.invoke()
+            self.assertTrue(started.wait(1))
+            until = time.monotonic()+1
+            while studio_start.instate(['disabled']) and time.monotonic() < until:
+                root.update()
+                time.sleep(.005)
+            values = {root.getvar(w.cget('textvariable')) for w in descendants(root)
+                      if isinstance(w,(tk.Label,ttk.Label)) and w.cget('textvariable')}
+            self.assertTrue({'Webcam','96 × 72','HOG (Dlib)','2','1','20.0','50.0'} <= values)
         try:
             with patch('tkinter.Tk',return_value=root), \
                  patch.object(root,'mainloop',side_effect=inspect), \
-                 patch.object(root,'deiconify'),patch('main.run',return_value=0) as run:
+                 patch.object(root,'deiconify'),patch('main.run',side_effect=open_camera) as run:
                 self.assertEqual(launch_app(),0)
                 run.assert_called_once()
                 args=run.call_args.args[0]
                 self.assertEqual((args.source,args.method),('0','hog'))
+                self.assertTrue(callable(run.call_args.kwargs['frame_sink']))
+                self.assertFalse(run.call_args.kwargs['show_face_details'])
                 self.assertFalse(hasattr(args,'faces_only'))
         finally:
             root.destroy()
+
+    def test_comparison_splits_the_video_and_stats_refresh_once_a_second(self):
+        import tkinter as tk
+        from studio import VideoStudio
+        try:
+            root = tk.Tk()
+        except tk.TclError as exc:
+            self.skipTest(f'Tk display unavailable: {exc}')
+        studio = VideoStudio(root,None)
+        try:
+            root.update()
+            single_surface = studio.surfaces['lbp']
+            single = single_surface.winfo_width()
+            left_panel = studio.tools_panel
+            right_panel = studio.info_panel
+            self.assertLessEqual(root.winfo_width(),1120)
+            self.assertLess(left_panel.winfo_rootx(),single_surface.winfo_rootx())
+            self.assertLess(single_surface.winfo_rootx(),right_panel.winfo_rootx())
+            self.assertLessEqual(abs(left_panel.winfo_width()-right_panel.winfo_width()),1)
+            studio._surfaces(('hog','lbp'))
+            root.update()
+            left = studio.surfaces['hog']
+            right = studio.surfaces['lbp']
+            self.assertLessEqual(abs(left.winfo_width()-right.winfo_width()),1)
+            self.assertGreaterEqual(left.winfo_width()+right.winfo_width(),single-7)
+            self.assertIs(studio.play_button.master,studio.seek.master)
+            with patch('studio.time.perf_counter',side_effect=[0.,.3,.7,1.]):
+                studio._show_metrics((2,1),(20.,40.))
+                studio._show_metrics((3,1),(10.,40.))
+                studio._show_metrics((3,2),(10.,40.))
+                self.assertEqual([value.get() for value in studio.metrics],['3 / 2','20.0 / 40.0','50.0 / 25.0'])
+                studio._show_metrics((4,2),(10.,40.))
+                self.assertEqual([value.get() for value in studio.metrics],['4 / 2','10.0 / 40.0','100.0 / 25.0'])
+        finally:
+            studio.close()
+
+    def test_raw_video_can_play_pause_and_seek_without_running_recognition(self):
+        import tkinter as tk
+        import cv2
+        import numpy as np
+        from studio import VideoStudio
+        try:
+            root = tk.Tk()
+        except tk.TclError as exc:
+            self.skipTest(f'Tk display unavailable: {exc}')
+
+        def wait_for(condition):
+            until = time.monotonic()+3
+            while not condition() and time.monotonic() < until:
+                root.update()
+                time.sleep(.005)
+            self.assertTrue(condition())
+
+        with TemporaryDirectory() as folder:
+            video = Path(folder)/'video.avi'
+            writer = cv2.VideoWriter(str(video),cv2.VideoWriter_fourcc(*'MJPG'),12,(96,72))
+            self.assertTrue(writer.isOpened())
+            try:
+                for frame in range(8):
+                    writer.write(np.full((72,96,3),frame*20,np.uint8))
+            finally:
+                writer.release()
+            preview = Mock(side_effect=AssertionError('Raw playback called recognition'))
+            studio = VideoStudio(root,preview)
+            try:
+                with patch('studio.filedialog.askopenfilename',return_value=str(video)):
+                    studio.browse()
+                self.assertEqual(studio.frame,0)
+                details = {key: value.get() for key,value in studio.video_fields.items()}
+                self.assertTrue(details['format'].startswith('AVI'))
+                self.assertEqual(details['resolution'],'96 × 72')
+                self.assertEqual((details['fps'],details['duration'],details['total']),('12','00:00.7','8'))
+                self.assertEqual((details['processed'],details['method']),('0','—'))
+                studio.play_pause()
+                wait_for(lambda:studio.frame>=1)
+                studio.play_pause()
+                self.assertFalse(studio.watching)
+                studio.seek.set(6)
+                wait_for(lambda:studio.frame==6)
+                self.assertAlmostEqual(float(studio.surfaces['lbp'].frame.mean()),120,delta=3)
+                preview.assert_not_called()
+            finally:
+                studio.close()
 
 
 if __name__ == '__main__':

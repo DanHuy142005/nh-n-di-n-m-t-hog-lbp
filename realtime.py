@@ -87,7 +87,7 @@ def deduplicate_faces(results):
     return kept
 
 
-def live_mask_comparison(face):
+def live_mask_comparison(face, eyes=()):
     """Use visible upper-face skin instead of treating webcam hair as skin.
 
     A webcam face crop can contain much more hair or a colour cast than a still
@@ -113,6 +113,18 @@ def live_mask_comparison(face):
     center = np.median(visible, axis=0)
     tolerance = np.clip(2.5*np.median(np.abs(visible[:,1:]-center[1:]),axis=0), 10, 20)
     lower = ycc[100:155,35:125]
+    if len(eyes) == 2:
+        h,w = face.shape[:2]
+        left,right = sorted(((a+c)*80/w,(b+d)*90/h) for a,b,c,d in eyes)
+        gap = right[0]-left[0]
+        cx,cy = (left[0]+right[0])/2,(left[1]+right[1])/2
+        if 38 <= gap <= 105 and abs(left[1]-right[1]) < .22*gap:
+            # Follow the nose/mouth area if a detector box shifts up or
+            # down. Stay away from the eye band and from the chin/background.
+            x1,x2 = max(0,round(cx-.57*gap)),min(160,round(cx+.57*gap))
+            y1,y2 = max(88,round(cy+.43*gap)),min(163,round(cy+1.12*gap))
+            if y2-y1 >= 24:
+                lower = ycc[y1:y2,x1:x2]
     skin = np.all(np.abs(lower[:,:,1:]-center[1:]) < tolerance,axis=2)
     skin &= lower[:,:,0] > max(18,center[0]*.4)
     coverage = float(skin.mean())
@@ -182,7 +194,8 @@ class PoseRecovery:
             if .5<ratio<1.8 and overlap(box,memory.result.box)>.2 and distance<.5:
                 score = overlap(box,memory.result.box)-distance
                 found = replace(memory.result,box=box,eyes=tuple(restore(e) for e in mapped.eyes),
-                                source='Haar Alt2',quad=(),angle=0.,from_tracking=False)
+                                source='Haar Alt2',quad=(),angle=0.,from_tracking=False,
+                                score=mapped.score,score_source=mapped.score_source)
                 if best is None or score>best[0]:
                     best = (score,found)
         return best[1] if best else None
@@ -312,8 +325,9 @@ class PoseRecovery:
                 memory.verified_at = now
             # MIL keeps its initialized size. A single verified eye can retain
             # a pitched/profile head; no scene-wide eye scan creates new faces.
-            source = memory.result.source.removeprefix('Tracked ')
-            result = replace(memory.result,box=box,eyes=eyes,source='Tracked '+source,
+            base = local if local is not None and local.score is not None else memory.result
+            source = base.source.removeprefix('Tracked ')
+            result = replace(base,box=box,eyes=eyes,source='Tracked '+source,
                              quad=((box[0],box[1]),(box[2],box[1]),(box[2],box[3]),(box[0],box[3])),
                              angle=0.,from_tracking=False)
             memory.result,memory.frame,memory.updated_at = result,view,now
@@ -401,17 +415,19 @@ class LiveMaskDetector:
                 break
         return plausible_pairs(eyes)
 
-    def _result(self, frame, box, eyes, source, angle=0.0, quad=()):
+    def _result(self, frame, box, eyes, source, angle=0.0, quad=(), *, score=None, score_source=None):
         eyes = filter_face_eyes(eyes,box,quad)
         if source.startswith("LBP Profile"):
-            return FaceResult(box,tuple(eyes),"Unknown","Unknown",source,None,angle,quad)
+            return FaceResult(box,tuple(eyes),"Unknown","Unknown",source,None,angle,quad,
+                              score=score,score_source=score_source)
         x1,y1,x2,y2 = box
         face = frame[y1:y2,x1:x2]
         local = tuple((a-x1,b-y1,c-x1,d-y1) for a,b,c,d in eyes)
         if quad:
             face,local = aligned_face(frame,quad,eyes)
-        state,ratio = live_mask_comparison(face)
-        return FaceResult(box,tuple(eyes),state,glasses_detection(face,local),source,ratio,angle,quad)
+        state,ratio = live_mask_comparison(face,local)
+        return FaceResult(box,tuple(eyes),state,glasses_detection(face,local),source,ratio,angle,quad,
+                          score=score,score_source=score_source)
 
     def _video_scan(self, frame, gray, results, pose_angles, now):
         period = self.analyzer.config.redetect_interval
@@ -425,10 +441,13 @@ class LiveMaskDetector:
         support = self.last_support_scan is None or now-self.last_support_scan >= max(1.8,period*3)
         # A support scan already includes the primary detector. Avoid running
         # the same multiscale HOG/LBP pass twice on this frame.
+        # Classification happens on the detailed frame after scaling the boxes.
         found = [] if support else self.analyzer.detect(small,pose_angles=(0,),small_faces=fine,
-                                                       recover_eyes=False,primary_only=True)
+                                                       recover_eyes=False,primary_only=True,classify_attributes=False)
         support = support or not found
-        self.primary_only_scan = not support
+        # Recheck bounded eye regions at every fine scan so a newly arrived
+        # masked face need not wait for the slower full support pass.
+        self.primary_only_scan = not (support or fine)
         angles = (0,)
         if support and self.analyzer.method == 'lbp' and self.analyzer.config.enable_profile and self.last_support_scan is not None:
             # A slow fine scan must not starve the existing roll/profile passes.
@@ -437,7 +456,8 @@ class LiveMaskDetector:
             self.video_pose_step += 1
         if support:
             self.last_support_scan = now
-            found = self.analyzer.detect(small,pose_angles=angles,small_faces=fine,recover_eyes=False)
+            found = self.analyzer.detect(small,pose_angles=angles,small_faces=fine,recover_eyes=False,
+                                         classify_attributes=False)
         missing = len(found)<len(self.pose_recovery.memories)
         if callable(getattr(type(self.analyzer),'alternative_faces',None)) and not support and (fine or missing):
             # A cheap independent support pass must not wait for the slower
@@ -454,7 +474,8 @@ class LiveMaskDetector:
             self.last_fine_scan = completed
         for result in scale_results(found,small.shape,frame.shape):
             index = next((i for i,r in enumerate(results) if overlap(result.box,r.box)>.4),None)
-            detected = self._result(frame,result.box,result.eyes,result.source,result.angle,result.quad)
+            detected = self._result(frame,result.box,result.eyes,result.source,result.angle,result.quad,
+                                    score=result.score,score_source=result.score_source)
             if index is None:
                 results.append(detected)
             elif not result.from_tracking:
@@ -505,7 +526,8 @@ class LiveMaskDetector:
                 # Eye positions update attributes; flow/native detections own
                 # head size, so every refresh cannot shrink or inflate it.
                 results.append(replace(self._result(frame,previous.box,pair,previous.source,
-                                                   previous.angle,previous.quad),from_tracking=True,
+                                                   previous.angle,previous.quad,score=previous.score,
+                                                   score_source=previous.score_source),from_tracking=True,
                                        track_id=previous.track_id))
 
         now = self.clock()
@@ -583,20 +605,23 @@ class LiveMaskDetector:
         stable = []
         histories = []
         for result in results:
-            match = next(((history,valid_at) for box,history,valid_at in self.history
-                          if overlap(box,result.box) > .4),None)
-            history = deque(match[0] if match else (),maxlen=3)
-            valid_at = match[1] if match else now
-            if result.mask != "Unknown":
-                history.append(result.mask)
-                valid_at = now
-            elif now-valid_at > .45:
-                history.clear()
-            if history:
-                mask = max(set(history),key=lambda item:(history.count(item),item == result.mask))
-                result = replace(result,mask=mask)
+            match = next((history for box,track_id,history in self.history
+                          if (result.track_id is not None and result.track_id==track_id)
+                          or (result.track_id is None and overlap(box,result.box) > .4)),{})
+            history = {}
+            for field, hold in (("mask",.45),("glasses",.85)):
+                value = getattr(result,field)
+                previous,valid_at = match.get(field,((),now))
+                samples = deque(previous if now-valid_at <= hold else (),maxlen=3)
+                if value != "Unknown":
+                    samples.append(value)
+                    valid_at = now
+                if samples:
+                    value = max(samples,key=lambda item:(samples.count(item),item==value))
+                    result = replace(result,**{field:value})
+                history[field] = (samples,valid_at)
             stable.append(result)
-            histories.append((result.box,history,valid_at))
+            histories.append((result.box,result.track_id,history))
         self.history = histories
         self.previous = stable
         return stable
@@ -1096,6 +1121,12 @@ class VideoDetector:
             self.last_analysis = timestamp
             visible = self.tracker.correct(frame,results,timestamp,frame,timestamp)
         return visible
+
+    def reset_scene(self):
+        self.tracker = FlowTracker(preserve_rotation=True)
+        self.last_analysis = -float('inf')
+        if self.detector is not None and not self.faces_only:
+            self.detector = LiveMaskDetector(self.detector.analyzer, clock=lambda: self.timestamp)
 
     def stats(self):
         return {'analysis_ms': (sum(self.analysis_samples)/len(self.analysis_samples)*1000
