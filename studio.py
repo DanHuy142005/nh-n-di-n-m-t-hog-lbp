@@ -15,7 +15,7 @@ import cv2
 
 from detectors import DetectorConfig
 from helper import IMAGE_EXTENSIONS, VideoPaths, read_image
-from video_analysis import analyze_video, open_history
+from video_analysis import analyze_video
 
 
 BG = "#0c1518"
@@ -109,12 +109,9 @@ class VideoStudio:
         self.video_info = None
         self.info_source = None
         self.metrics_due = 0.
-        self.history_path = None
-        self.history = None
-        self.db = None
         self.videos = {}
         self.video_paths = VideoPaths()
-        self.run_rows = {}
+        self.exported_videos = {}
         self.frame = -1
         self.next_video_frame = 0
         self.watching = False
@@ -311,7 +308,7 @@ class VideoStudio:
         if not value:
             return
         self.source.set(value)
-        self._close_history()
+        self._close_playback()
         method = self.method.get()
         self._surfaces((method,))
         try:
@@ -333,7 +330,7 @@ class VideoStudio:
             self.video_fields["processed"].set("0")
             self.notice.set(path.name)
         except (OSError, RuntimeError, ValueError, cv2.error) as exc:
-            self._close_history()
+            self._close_playback()
             self.notice.set(str(exc))
 
     def start(self, compare):
@@ -350,7 +347,7 @@ class VideoStudio:
         except OSError as exc:
             messagebox.showerror("Thư mục kết quả", str(exc), parent=self.root)
             return
-        self._close_history()
+        self._close_playback()
         methods = ("hog", "lbp") if compare else (self.method.get(),)
         self._surfaces(methods)
         self.video_fields["method"].set(" / ".join(METHOD_TITLES[method] for method in methods))
@@ -371,10 +368,10 @@ class VideoStudio:
 
         def work():
             try:
-                path = analyze_video(source, output, methods, config=ANALYSIS_CONFIG, crops=False, blur=blur,
-                                     cancel=self.cancel, progress=progress, scan_interval=.36,
-                                     fps_sink=fps_sink, show_face_details=False)
-                self.finished.put((path, None))
+                result = analyze_video(source, output, methods, config=ANALYSIS_CONFIG, blur=blur,
+                                       cancel=self.cancel, progress=progress, scan_interval=.36,
+                                       fps_sink=fps_sink, show_face_details=False, reports=False)
+                self.finished.put((result, None))
             except Exception as exc:
                 self.finished.put((None, str(exc)))
 
@@ -389,7 +386,7 @@ class VideoStudio:
             self._stop_playback()
             self.preview(source, method)
             return
-        self._close_history()
+        self._close_playback()
         self._surfaces((method,))
         self.live_source = f"Webcam {source}" if camera else path.name
         self.video_fields["method"].set(METHOD_TITLES[method])
@@ -469,9 +466,9 @@ class VideoStudio:
         except Empty:
             pass
         try:
-            path, error = self.finished.get_nowait()
+            result, error = self.finished.get_nowait()
         except Empty:
-            self.root.after(20 if self.live_source is not None else 50, self._poll)
+            self.root.after(15, self._poll)
             return
         self.job = None
         preview_ended = self.live_source is not None
@@ -488,12 +485,12 @@ class VideoStudio:
             title = "Xem trực tiếp" if preview_ended else "Phân tích video"
             self.notice.set(f"{title} gặp lỗi.")
             messagebox.showerror(title, error, parent=self.root)
-        elif path is not None:
-            self.load_history(path)
+        elif result is not None:
+            self._load_export(result)
         elif preview_ended:
             self.notice.set("Đã dừng xem trực tiếp." if self.cancel.is_set() else "Đã phát xong video.")
 
-    def _close_history(self):
+    def _close_playback(self):
         self._stop_playback()
         if self.seek_timer is not None:
             self.root.after_cancel(self.seek_timer)
@@ -506,11 +503,7 @@ class VideoStudio:
         self.videos.clear()
         self.video_paths.close()
         self.video_paths = VideoPaths()
-        if self.history:
-            self.history.close()
-            self.history = self.db = None
-        self.history_path = None
-        self.run_rows.clear()
+        self.exported_videos.clear()
         self.frame = -1
         self.next_video_frame = 0
         self.play_button.state(["disabled"])
@@ -521,55 +514,44 @@ class VideoStudio:
             variable.set("—")
         self.metrics_due = 0.
 
-    def load_history(self, path):
-        self._close_history()
+    def _load_export(self, result):
+        self._close_playback()
         try:
-            self.history = ExitStack()
-            self.db = self.history.enter_context(open_history(path))
-            runs = self.db.execute("SELECT * FROM runs ORDER BY id").fetchall()
-            if any(row["method"] not in ("lbp", "hog") for row in runs) or len(runs) > 2:
-                raise ValueError("SQLite này không phải một phiên Face Studio hợp lệ.")
-            self.history_path = Path(path)
-            if runs:
-                self.source.set(runs[0]["source"])
-            self.run_rows = {row["method"]: row for row in runs}
-            if tuple(self.surfaces) != tuple(self.run_rows) and self.run_rows:
-                self._surfaces(tuple(self.run_rows))
-            if runs:
-                self._read_video_info(Path(runs[0]["source"]))
-                self.video_fields["method"].set(" / ".join(METHOD_TITLES[method] for method in self.run_rows))
-                frames = min(run["frames"] for run in runs)
+            self.exported_videos = {video.method: video for video in result.videos}
+            if result.videos:
+                self.source.set(str(result.source))
+                if tuple(self.surfaces) != tuple(self.exported_videos):
+                    self._surfaces(tuple(self.exported_videos))
+                self._read_video_info(result.source)
+                self.video_fields["method"].set(" / ".join(METHOD_TITLES[method] for method in self.exported_videos))
+                frames = min(len(video.face_counts) for video in result.videos)
                 self.video_fields["processed"].set(f"{frames:,}")
-            for run in runs:
-                method = run["method"]
-                video = Path(run["video"])
-                target = self.history_path.parent / video
-                if video.name == str(video) and target.is_file():
-                    capture = cv2.VideoCapture(self.video_paths.source(str(target)))
-                    if capture.isOpened():
-                        self.videos[method] = capture
-                    else:
-                        capture.release()
-            if self.videos and len(self.videos) == len(runs) and self.render_frame(0):
-                self.notice.set(f"Đã lưu video kết quả trong {self.history_path.parent.name}.")
+            for video in result.videos:
+                capture = cv2.VideoCapture(self.video_paths.source(str(video.path)))
+                if capture.isOpened():
+                    self.videos[video.method] = capture
+                else:
+                    capture.release()
+            if self.videos and len(self.videos) == len(result.videos) and self.render_frame(0):
+                self.notice.set(f"Đã lưu video kết quả trong {result.folder.name}.")
                 self._enable_playback()
-                if len(runs) == 2 and all(run["status"] == "complete" for run in runs):
+                if len(result.videos) == 2 and result.complete:
                     self.play_pause()
             else:
                 self.notice.set("Phiên đã lưu chưa có video kết quả để phát.")
         except Exception as exc:
-            self._close_history()
+            self._close_playback()
             messagebox.showerror("Kết quả phân tích", str(exc), parent=self.root)
 
     def _frame_count(self):
         if self.raw_video is not None:
             return self.video_info.frames
-        return min((self.run_rows[method]["frames"] for method in self.videos), default=0)
+        return min((len(self.exported_videos[method].face_counts) for method in self.videos), default=0)
 
     def _playback_fps(self):
         if self.raw_video is not None:
             return self.video_info.fps or 25.
-        return next(iter(self.run_rows.values()))["fps"]
+        return next(iter(self.exported_videos.values())).fps
 
     def _enable_playback(self):
         total = self._frame_count()
@@ -592,7 +574,7 @@ class VideoStudio:
         if not self.render_frame(index) and self.frame >= 0:
             self.seek_position.set(self.frame)
 
-    def render_frame(self, index):
+    def render_frame(self, index, *, playing=False):
         total = self._frame_count()
         if index < 0 or (total and index >= total):
             return False
@@ -600,9 +582,14 @@ class VideoStudio:
         videos = {next(iter(self.surfaces)): self.raw_video} if raw else self.videos
         decoded = {}
         for method, capture in videos.items():
-            if index != self.next_video_frame and not capture.set(cv2.CAP_PROP_POS_FRAMES, index):
-                self.next_video_frame = None
-                return False
+            if index != self.next_video_frame:
+                if playing and self.next_video_frame is not None and 0 < index-self.next_video_frame <= 12:
+                    positioned = all(capture.grab() for _ in range(index-self.next_video_frame))
+                else:
+                    positioned = capture.set(cv2.CAP_PROP_POS_FRAMES, index)
+                if not positioned:
+                    self.next_video_frame = None
+                    return False
             ok, frame = capture.read()
             if not ok:
                 self.next_video_frame = None
@@ -615,11 +602,9 @@ class VideoStudio:
         for method, frame in decoded.items():
             self.surfaces[method].show(frame)
             if not raw:
-                run = self.run_rows[method]
-                row = self.db.execute("SELECT face_count FROM frames WHERE run_id=? AND frame=?",
-                                      (run["id"], index)).fetchone()
-                counts.append(row["face_count"] if row else 0)
-                rates.append(run["analysis_fps"])
+                video = self.exported_videos[method]
+                counts.append(video.face_counts[index])
+                rates.append(video.analysis_fps)
         self._show_metrics(counts, rates)
         self.frame = index
         fps = self._playback_fps()
@@ -649,7 +634,17 @@ class VideoStudio:
 
     def _tick(self):
         self.play_timer = None
-        if self.watching and self.render_frame(self.frame+1):
+        if not self.watching:
+            return
+        fps = self._playback_fps()
+        late_frames = 0
+        total = self._frame_count()
+        if total:
+            late_frames = max(0, int((time.perf_counter()-self.deadline)*fps))
+            late_frames = min(late_frames,max(0,total-self.frame-2))
+        target = self.frame+1+late_frames
+        if self.render_frame(target, playing=True):
+            self.deadline += late_frames/fps
             self._schedule_tick()
         else:
             self._stop_playback()
@@ -668,5 +663,5 @@ class VideoStudio:
             self.notice.set("Đang đóng nguồn xem…" if self.live_source is not None
                             else "Đang lưu phần video đã phân tích…")
             return
-        self._close_history()
+        self._close_playback()
         self.root.destroy()

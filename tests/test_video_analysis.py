@@ -79,7 +79,7 @@ class VideoAnalysisTests(unittest.TestCase):
             with patch("video_analysis.VideoDetector",FixedDetector):
                 history = analyze_video(source,output,("hog","lbp"),width=96,crops=True,blur=True,
                                         progress=lambda method, image, index, *_: progress.append((method,index)))
-            self.assertEqual(progress[:2],[("hog",1),("lbp",1)])
+            self.assertEqual(progress,[(method,index) for index in range(1,31) for method in ("hog","lbp")])
             for hog,lbp in zip(progress[::2],progress[1::2],strict=True):
                 self.assertEqual((hog[0],lbp[0],hog[1]),("hog","lbp",lbp[1]))
             with open_history(history) as db:

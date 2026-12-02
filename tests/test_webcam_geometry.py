@@ -16,6 +16,17 @@ from utils import draw_overlay
 
 
 class WebcamGeometryTests(unittest.TestCase):
+    def test_corner_search_preserves_full_frame_points(self):
+        gray = np.random.default_rng(44).integers(0,256,(240,320),dtype=np.uint8)
+        fractions = ((.2,.15),(.8,.15),(.85,.65),(.65,.82),(.35,.82),(.15,.65))
+        for x,y,w,h in ((70,60,78,83),(-20,-25,100,95),(230,155,110,108)):
+            mask = np.zeros_like(gray)
+            polygon = np.float32([(x+u*w,y+v*h) for u,v in fractions])
+            cv2.fillConvexPoly(mask,np.rint(polygon).astype(np.int32),255)
+            expected = cv2.goodFeaturesToTrack(gray,50,.01,4,mask=mask)
+            actual = FlowTracker._features(gray,(x,y,x+w,y+h))
+            np.testing.assert_array_equal(actual,expected)
+
     def setUp(self):
         self.frame = np.random.default_rng(31).integers(20,220,(240,320,3),dtype=np.uint8)
         self.face = FaceResult((60,30,220,220),((90,80,112,102),(164,80,186,102)),

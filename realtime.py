@@ -682,9 +682,21 @@ class FlowTracker:
         # A rotated enclosing rectangle also contains background and clothes.
         polygon = np.float32([points[0]+x*u+y*v for x,y in
                              ((.2,.15),(.8,.15),(.85,.65),(.65,.82),(.35,.82),(.15,.65))])
-        mask = np.zeros(gray.shape,np.uint8)
-        cv2.fillConvexPoly(mask,np.rint(polygon).astype(np.int32),255)
-        return cv2.goodFeaturesToTrack(gray,50,.01,4,mask=mask)
+        polygon = np.rint(polygon).astype(np.int32)
+        x,y,w,h = cv2.boundingRect(polygon)
+        # Leave the gradient, 3x3 corner-response and local-maximum filters
+        # their full neighbourhood around every eligible point.
+        left,top = max(0,x-4),max(0,y-4)
+        right,bottom = min(gray.shape[1],x+w+4),min(gray.shape[0],y+h+4)
+        if right <= left or bottom <= top:
+            return None
+        roi = gray[top:bottom,left:right]
+        mask = np.zeros(roi.shape,np.uint8)
+        cv2.fillConvexPoly(mask,polygon-(left,top),255)
+        corners = cv2.goodFeaturesToTrack(roi,50,.01,4,mask=mask)
+        if corners is not None:
+            corners += np.float32((left,top))
+        return corners
 
     @staticmethod
     def _identity_patch(gray, result):

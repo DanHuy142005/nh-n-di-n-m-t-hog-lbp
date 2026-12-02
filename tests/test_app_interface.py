@@ -1,5 +1,6 @@
 """The studio keeps the original preview and exposes video analysis separately."""
 import unittest
+from contextlib import ExitStack
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event
@@ -154,9 +155,86 @@ class AppInterfaceTests(unittest.TestCase):
                 studio.seek.set(6)
                 wait_for(lambda:studio.frame==6)
                 self.assertAlmostEqual(float(studio.surfaces['lbp'].frame.mean()),120,delta=3)
+                studio._finish_seek(0)
+                studio.watching = True
+                studio.deadline = 10.
+                with patch('studio.time.perf_counter',return_value=10.26):
+                    studio._tick()
+                self.assertEqual(studio.frame,4)
+                self.assertAlmostEqual(float(studio.surfaces['lbp'].frame.mean()),80,delta=3)
                 preview.assert_not_called()
             finally:
                 studio.close()
+
+
+    def test_studio_exports_only_mp4_and_keeps_face_counts_after_seeking(self):
+        import tkinter as tk
+        import cv2
+        import numpy as np
+        from maskdetection import FaceResult
+        from studio import VideoStudio
+
+        class FixedDetector:
+            def __init__(self, factory, method, *, interval):
+                self.method = method
+
+            def reset_scene(self):
+                pass
+
+            def process(self, frame, seconds, sample):
+                if seconds < .15:
+                    return []
+                return [FaceResult((25, 12, 60, 59), (), 'Unknown', 'Unknown', self.method.upper())]
+
+        try:
+            root = tk.Tk()
+        except tk.TclError as exc:
+            self.skipTest(f'Tk display unavailable: {exc}')
+        root.withdraw()
+        studio = VideoStudio(root, None)
+
+        def wait_for(condition):
+            deadline = time.monotonic() + 5
+            while not condition() and time.monotonic() < deadline:
+                root.update()
+                time.sleep(.005)
+            self.assertTrue(condition())
+
+        with ExitStack() as resources:
+            folder = Path(resources.enter_context(TemporaryDirectory()))
+            resources.callback(studio.close)
+            source = folder / 'source.avi'
+            writer = cv2.VideoWriter(str(source), cv2.VideoWriter_fourcc(*'MJPG'), 25, (96, 72))
+            self.assertTrue(writer.isOpened())
+            try:
+                for _ in range(8):
+                    writer.write(np.zeros((72, 96, 3), np.uint8))
+            finally:
+                writer.release()
+            studio.source.set(str(source))
+            for compare in (False, True):
+                with self.subTest(compare=compare):
+                    output = folder / str(compare)
+                    output.mkdir()
+                    with patch('studio.filedialog.askdirectory', return_value=str(output)), \
+                         patch('video_analysis.VideoDetector', FixedDetector), \
+                         patch('video_analysis.sqlite3.connect', side_effect=AssertionError('Unexpected database')), \
+                         patch('studio.messagebox.showerror') as showerror:
+                        studio.start(compare)
+                        wait_for(lambda: studio.job is None)
+                        showerror.assert_not_called()
+                    session, = output.iterdir()
+                    files = {'hog.mp4', 'lbp.mp4'} if compare else {'lbp.mp4'}
+                    self.assertEqual({file.name for file in session.iterdir()}, files)
+                    self.assertEqual(studio.watching, compare)
+                    if studio.watching:
+                        studio.play_pause()
+                    self.assertEqual(studio._frame_count(), 8)
+                    self.assertTrue(all(capture.get(cv2.CAP_PROP_FRAME_COUNT) == 8
+                                        for capture in studio.videos.values()))
+                    studio.seek.set(5)
+                    wait_for(lambda: studio.frame == 5)
+                    self.assertEqual(studio.metrics[0].get(), '1 / 1' if compare else '1')
 
 
 if __name__ == '__main__':

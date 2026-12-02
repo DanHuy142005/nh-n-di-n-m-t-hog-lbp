@@ -2,7 +2,7 @@
 
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, closing
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from threading import Event, Lock
@@ -20,6 +20,23 @@ from helper import VideoPaths, write_image
 from maskdetection import MaskDetector
 from realtime import VideoDetector, clip_box, deduplicate_faces
 from utils import ProcessingFPS, draw_overlay, preprocess, upright_face_box
+
+
+@dataclass(frozen=True)
+class ExportedVideo:
+    method: str
+    path: Path
+    fps: float
+    analysis_fps: float
+    face_counts: tuple[int, ...]
+
+
+@dataclass(frozen=True)
+class VideoExport:
+    source: Path
+    folder: Path
+    videos: tuple[ExportedVideo, ...]
+    complete: bool
 
 
 class TrackIds:
@@ -200,14 +217,17 @@ class _MethodRun:
         self.processing_seconds = 0.
         self.show_face_details = show_face_details
         self.fps_meter = ProcessingFPS() if measure_fps else None
-        name = f"{method}.mp4"
-        self.output = paths.output(folder/name)
+        self.video = folder/f"{method}.mp4"
+        self.output = paths.output(self.video)
+        self.face_counts = [] if db is None else None
+        if db is None:
+            return
         if crops:
             (folder/f"{method}-faces").mkdir()
         now = datetime.now(timezone.utc).isoformat(timespec="seconds")
         self.id = db.execute(
             "INSERT INTO runs(method,source,started_at,fps,video,blurred) VALUES (?,?,?,?,?,?)",
-            (method,str(source),now,fps,name,int(blur))).lastrowid
+            (method,str(source),now,fps,self.video.name,int(blur))).lastrowid
 
     def process(self, frame, detail, seconds, new_scene):
         start = time.perf_counter()
@@ -232,8 +252,11 @@ class _MethodRun:
         return image, faces
 
     def record(self, db, index, seconds, scene, faces, frame, raw):
-        _record(db,self.folder,self.id,self.method,index,seconds,scene,
-                faces,frame,raw,self.saved,self.crops)
+        if db is not None:
+            _record(db,self.folder,self.id,self.method,index,seconds,scene,
+                    faces,frame,raw,self.saved,self.crops)
+        else:
+            self.face_counts.append(len(faces))
         self.frames += 1
         self.count = len(faces)
         self.peak = max(self.peak,self.count)
@@ -242,13 +265,17 @@ class _MethodRun:
         if self.writer is not None:
             self.writer.release()
 
+    @property
+    def analysis_fps(self):
+        return self.frames/max(.001,self.processing_seconds)
+
     def finish(self, db, status):
         scans = self.detector.analyses
         scan_ms = 1000*self.detector.analysis_seconds/scans if scans else None
         db.execute("""UPDATE runs SET status=?, frames=?,current_faces=?,max_faces=?, total_tracks=?,
                       analysis_fps=?, mean_scan_ms=? WHERE id=?""",
                    (status,self.frames,self.count,self.peak,self.ids.total,
-                    self.frames/max(.001,self.processing_seconds),scan_ms,self.id))
+                    self.analysis_fps,scan_ms,self.id))
 
 
 def _read_analysis_frame(capture, width):
@@ -283,12 +310,12 @@ def _analyze_runs(db, folder, source, methods, config, width, crops, blur, cance
                                  show_face_details=show_face_details,measure_fps=fps_sink is not None)
                 runs.append(run)
                 resources.callback(run.close)
-            db.commit()
+            if db is not None:
+                db.commit()
             parallel = len(runs) > 1
             workers = resources.enter_context(ThreadPoolExecutor(max_workers=len(runs)+1 if parallel else 1))
             detail_lock = Lock()
             index = scene = 0
-            last_update = time.perf_counter()
             pending = (workers.submit(_read_analysis_frame,capture,width)
                        if max_frames is None or max_frames > 0 else None)
             while pending is not None and not cancel.is_set():
@@ -305,8 +332,9 @@ def _analyze_runs(db, folder, source, methods, config, width, crops, blur, cance
                 new_scene = index == 0 or bool(cut)
                 if new_scene:
                     scene += 1
-                    db.executemany("INSERT INTO scenes VALUES (?,?,?,?)",
-                                   ((run.id,scene,index,seconds) for run in runs))
+                    if db is not None:
+                        db.executemany("INSERT INTO scenes VALUES (?,?,?,?)",
+                                       ((run.id,scene,index,seconds) for run in runs))
                 detail_width = min(raw.shape[1],config.video_detect_width)
                 detail_frame = None
 
@@ -328,53 +356,62 @@ def _analyze_runs(db, folder, source, methods, config, width, crops, blur, cance
                 for run, (_,faces) in zip(runs,results):
                     run.record(db,index,seconds,scene,faces,frame,raw)
                 index += 1
-                if index % 120 == 0:
+                if db is not None and index % 120 == 0:
                     db.commit()
-                tick = time.perf_counter()
-                if (progress or fps_sink) and (index == 1 or tick-last_update >= .15):
+                # Studio keeps just the newest completed frame pair. Publishing
+                # here also exposes quick tracking frames between slower scans.
+                if progress or fps_sink:
                     for run, (image,faces) in zip(runs,results):
                         if fps_sink:
                             fps_sink(run.method,fps,run.fps_meter.value)
                         if progress:
                             progress(run.method,image,index,frame_total,scene,run.count,run.peak,run.ids.total,faces)
-                    last_update = tick
             if not index and not cancel.is_set():
                 raise RuntimeError(f"Video không có khung hình đọc được: {source}")
         status = "stopped" if cancel.is_set() else "complete"
     finally:
-        for run in runs:
-            run.finish(db,status)
-        db.commit()
+        if db is not None:
+            for run in runs:
+                run.finish(db,status)
+            db.commit()
     return runs
 
 
 def analyze_video(source, destination, methods=("lbp",), *, config=None, width=640,
                   crops=False, blur=False, cancel=None, progress=None, max_frames=None,
-                  scan_interval=.15, fps_sink=None, show_face_details=True):
-    """Analyze one local video. Comparison gives each method its own model and tracking state."""
+                  scan_interval=.15, fps_sink=None, show_face_details=True, reports=True):
+    """Return a history path, or in-memory playback metadata when reports is false."""
     from helper import IMAGE_EXTENSIONS
     source = Path(source).expanduser().resolve()
     if not source.is_file() or source.suffix.lower() in IMAGE_EXTENSIONS:
         raise ValueError("Chọn một file video hợp lệ để phân tích.")
     if not methods or len(set(methods)) != len(methods) or any(m not in ("hog","lbp") for m in methods):
         raise ValueError("Phương pháp phải là HOG hoặc LBP.")
+    if crops and not reports:
+        raise ValueError("Trích ảnh mặt cần thư mục báo cáo.")
     destination = Path(destination).expanduser().resolve()
     destination.mkdir(parents=True,exist_ok=True)
     if any(destination.iterdir()):
         raise ValueError("Thư mục kết quả phải trống.")
     history = destination/"history.sqlite3"
-    with history.open("xb"):
-        pass
     cancel = cancel if cancel is not None else Event()
     config = replace(config or DetectorConfig(),video_mode=True,report_scores=True)
     threads = cv2.getNumThreads()
-    cv2.setNumThreads(min(2,max(1,threads)))
+    cv2.setNumThreads(min(4,max(1,threads)))
     try:
-        with closing(sqlite3.connect(history)) as db:
-            db.executescript(SCHEMA)
+        with ExitStack() as resources:
+            db = None
+            if reports:
+                history.touch(exist_ok=False)
+                db = resources.enter_context(closing(sqlite3.connect(history)))
+                db.executescript(SCHEMA)
             runs = (_analyze_runs(db,destination,source,methods,config,width,crops,blur,cancel,
                                   progress,max_frames,scan_interval,fps_sink,show_face_details)
                     if not cancel.is_set() else [])
+            if db is None:
+                videos = tuple(ExportedVideo(run.method, run.video, run.fps, run.analysis_fps, tuple(run.face_counts))
+                               for run in runs if run.frames)
+                return VideoExport(source, destination, videos, not cancel.is_set())
             for run in runs:
                 method, run_id = run.method, run.id
                 _csv(db,destination/f"{method}-detections.csv",
