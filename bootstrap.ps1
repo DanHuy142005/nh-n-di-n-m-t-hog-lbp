@@ -118,12 +118,17 @@ function Initialize-ProjectEnvironment {
 
 function Test-ProjectDependencies([string]$Executable) {
     $probe = @'
-import cv2, numpy, dlib, tkinter, scenedetect
+import cv2, numpy, dlib, tkinter, scenedetect, joblib
 from importlib.metadata import version
+from skimage.feature import hog, local_binary_pattern
+from sklearn.neighbors import KNeighborsClassifier
 assert version('opencv-python') == '4.12.0.88'
 assert version('numpy') == '2.2.6'
 assert version('dlib-bin') == '20.0.1.post1'
 assert version('scenedetect') == '0.6.7.1'
+assert version('scikit-learn') == '1.6.1'
+assert version('scikit-image') == '0.25.2'
+assert version('joblib') == '1.6.0'
 dlib.get_frontal_face_detector()
 tkinter.Tcl()
 '@
@@ -157,7 +162,7 @@ function Start-FaceDetection([string[]]$AppArguments) {
         }
         Write-Host '[1/3] Checking Python 3.12 x64...'
         $python = Initialize-ProjectEnvironment
-        Write-Host '[2/3] Checking OpenCV, NumPy and Dlib...'
+        Write-Host '[2/3] Checking detection and KNN libraries...'
         if (-not (Test-ProjectDependencies $python)) {
             Write-Host '[Setup] Installing required wheels. First setup needs Internet access...'
             & $python -m ensurepip --upgrade | Out-Host

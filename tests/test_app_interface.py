@@ -29,7 +29,7 @@ class AppInterfaceTests(unittest.TestCase):
         root.withdraw()
         started = Event()
 
-        def open_camera(args, *, frame_sink, stop_event, fps_sink, show_face_details):
+        def open_camera(args, *, frame_sink, stop_event, fps_sink, show_face_details, knn_debug_sink):
             frame = np.zeros((72,96,3),np.uint8)
             fps_sink(args.method,None,20.)
             frame_sink(frame,())
@@ -42,7 +42,7 @@ class AppInterfaceTests(unittest.TestCase):
         def inspect():
             widgets=descendants(root)
             self.assertEqual({str(w.cget('text')) for w in widgets if isinstance(w,ttk.Checkbutton)},
-                             {'Làm mờ mặt trong MP4'})
+                             {'Làm mờ mặt trong MP4','Debug KNN'})
             buttons=[w for w in widgets if isinstance(w,ttk.Button)]
             captions = {str(w.cget('text')) for w in buttons}
             self.assertTrue({'Chọn file','Bắt đầu','Thoát','Lưu video kết quả…','So sánh HOG/LBP…'} <= captions)
@@ -171,6 +171,7 @@ class AppInterfaceTests(unittest.TestCase):
         import tkinter as tk
         import cv2
         import numpy as np
+        from face_classification import KNNVote
         from maskdetection import FaceResult
         from studio import VideoStudio
 
@@ -184,7 +185,7 @@ class AppInterfaceTests(unittest.TestCase):
             def process(self, frame, seconds, sample):
                 if seconds < .15:
                     return []
-                return [FaceResult((25, 12, 60, 59), (), 'Unknown', 'Unknown', self.method.upper())]
+                return [FaceResult((70, 55, 370, 395), (), 'Unknown', 'Unknown', self.method.upper())]
 
         try:
             root = tk.Tk()
@@ -192,6 +193,7 @@ class AppInterfaceTests(unittest.TestCase):
             self.skipTest(f'Tk display unavailable: {exc}')
         root.withdraw()
         studio = VideoStudio(root, None)
+        studio.knn_debug.set(True)
 
         def wait_for(condition):
             deadline = time.monotonic() + 5
@@ -207,33 +209,50 @@ class AppInterfaceTests(unittest.TestCase):
             writer = cv2.VideoWriter(str(source), cv2.VideoWriter_fourcc(*'MJPG'), 25, (96, 72))
             self.assertTrue(writer.isOpened())
             try:
-                for _ in range(8):
-                    writer.write(np.zeros((72, 96, 3), np.uint8))
+                image = np.random.default_rng(12).integers(30, 220, (72, 96, 3), dtype=np.uint8)
+                for _ in range(26):
+                    writer.write(image)
             finally:
                 writer.release()
             studio.source.set(str(source))
+            classifiers = {
+                method: Mock(method=method.upper(), preprocess={},
+                             predict=Mock(return_value=[(KNNVote(1, 1., .5), KNNVote(mask, 1., .5))]))
+                for method, mask in (("hog", 1), ("lbp", 0))
+            }
+            inputs = {"glasses": np.zeros((48, 96), np.uint8), "mask": np.zeros((64, 96), np.uint8)}
             for compare in (False, True):
                 with self.subTest(compare=compare):
                     output = folder / str(compare)
                     output.mkdir()
                     with patch('studio.filedialog.askdirectory', return_value=str(output)), \
                          patch('video_analysis.VideoDetector', FixedDetector), \
+                         patch('video_analysis.load_face_knn', side_effect=classifiers.__getitem__) as load, \
+                         patch('face_classification.preprocess_rois', return_value=inputs), \
+                         patch('cv2.putText', wraps=cv2.putText) as put_text, \
                          patch('video_analysis.sqlite3.connect', side_effect=AssertionError('Unexpected database')), \
                          patch('studio.messagebox.showerror') as showerror:
                         studio.start(compare)
                         wait_for(lambda: studio.job is None)
                         showerror.assert_not_called()
+                    self.assertEqual([call.args[0] for call in load.call_args_list],
+                                     ['hog', 'lbp'] if compare else ['lbp'])
+                    labels = {call.args[1] for call in put_text.call_args_list if call.args[4] == .55}
+                    expected = {"Glasses", "Mask + Glasses"} if compare else {"Glasses"}
+                    self.assertTrue(expected <= labels)
+                    self.assertEqual(list(studio.knn_debug_surfaces), ['hog', 'lbp'] if compare else ['lbp'])
+                    self.assertTrue(all(surface.frame is not None for surface in studio.knn_debug_surfaces.values()))
                     session, = output.iterdir()
                     files = {'hog.mp4', 'lbp.mp4'} if compare else {'lbp.mp4'}
                     self.assertEqual({file.name for file in session.iterdir()}, files)
                     self.assertEqual(studio.watching, compare)
                     if studio.watching:
                         studio.play_pause()
-                    self.assertEqual(studio._frame_count(), 8)
-                    self.assertTrue(all(capture.get(cv2.CAP_PROP_FRAME_COUNT) == 8
+                    self.assertEqual(studio._frame_count(), 26)
+                    self.assertTrue(all(capture.get(cv2.CAP_PROP_FRAME_COUNT) == 26
                                         for capture in studio.videos.values()))
-                    studio.seek.set(5)
-                    wait_for(lambda: studio.frame == 5)
+                    studio.seek.set(24)
+                    wait_for(lambda: studio.frame == 24)
                     self.assertEqual(studio.metrics[0].get(), '1 / 1' if compare else '1')
 
 

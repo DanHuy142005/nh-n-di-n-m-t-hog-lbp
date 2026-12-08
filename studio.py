@@ -4,7 +4,7 @@ from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
 from queue import Empty, Queue
-from threading import Event, Thread
+from threading import Event, Lock, Thread
 from uuid import uuid4
 import math
 import time
@@ -99,6 +99,7 @@ class VideoStudio:
         self.source = tk.StringVar(master=root, value="0")
         self.method = tk.StringVar(master=root, value="lbp")
         self.blur = tk.BooleanVar(master=root, value=False)
+        self.knn_debug = tk.BooleanVar(master=root, value=False)
         self.notice = tk.StringVar(master=root, value="Chọn video để phân tích hoặc mở webcam để xem trực tiếp.")
         self.metrics = [tk.StringVar(master=root, value="—") for _ in METRIC_TITLES]
         self.video_fields = {key: tk.StringVar(master=root, value="—") for key, _ in VIDEO_FIELDS}
@@ -123,6 +124,10 @@ class VideoStudio:
         self.closing = False
         self.progress = Queue(maxsize=1)
         self.finished = Queue()
+        self.knn_debug_window = None
+        self.knn_debug_surfaces = {}
+        self.knn_debug_frames = {}
+        self.knn_debug_lock = Lock()
         self.actions = []
         self._layout()
         root.protocol("WM_DELETE_WINDOW", self.close)
@@ -190,6 +195,9 @@ class VideoStudio:
         blur_toggle = ttk.Checkbutton(self.tools_panel, text="Làm mờ mặt trong MP4", variable=self.blur)
         blur_toggle.pack(anchor="w", pady=(0, 9))
         self.actions.append(blur_toggle)
+        debug_toggle = ttk.Checkbutton(self.tools_panel, text="Debug KNN", variable=self.knn_debug)
+        debug_toggle.pack(anchor="w", pady=(0, 9))
+        self.actions.append(debug_toggle)
         self._button(self.tools_panel, "Lưu video kết quả…", lambda: self.start(False),
                      primary=True).pack(fill="x", pady=(0, 5))
         self._button(self.tools_panel, "So sánh HOG/LBP…", lambda: self.start(True)).pack(fill="x", pady=(0, 5))
@@ -309,6 +317,7 @@ class VideoStudio:
             return
         self.source.set(value)
         self._close_playback()
+        self._close_knn_debug()
         method = self.method.get()
         self._surfaces((method,))
         try:
@@ -354,6 +363,7 @@ class VideoStudio:
         self.video_fields["processed"].set("0")
         self._read_video_info(source)
         blur = self.blur.get()
+        knn_debug_sink = self._open_knn_debug(methods)
         updates = []
         rates = {}
 
@@ -370,7 +380,8 @@ class VideoStudio:
             try:
                 result = analyze_video(source, output, methods, config=ANALYSIS_CONFIG, blur=blur,
                                        cancel=self.cancel, progress=progress, scan_interval=.36,
-                                       fps_sink=fps_sink, show_face_details=False, reports=False)
+                                       fps_sink=fps_sink, show_face_details=False, reports=False,
+                                       knn_debug_sink=knn_debug_sink)
                 self.finished.put((result, None))
             except Exception as exc:
                 self.finished.put((None, str(exc)))
@@ -384,6 +395,7 @@ class VideoStudio:
         video = path.is_file() and path.suffix.lower() not in IMAGE_EXTENSIONS
         if not (camera or video):
             self._stop_playback()
+            self._close_knn_debug()
             self.preview(source, method)
             return
         self._close_playback()
@@ -395,6 +407,7 @@ class VideoStudio:
             self._read_video_info(path)
         else:
             self._show_video_info("Webcam")
+        knn_debug_sink = self._open_knn_debug((method,))
         rates = (None,None)
         processed = 0
 
@@ -409,7 +422,8 @@ class VideoStudio:
 
         def work():
             try:
-                status = self.preview(source, method, frame_sink=frame_sink, stop_event=self.cancel, fps_sink=fps_sink)
+                status = self.preview(source, method, frame_sink=frame_sink, stop_event=self.cancel,
+                                      fps_sink=fps_sink, knn_debug_sink=knn_debug_sink)
                 error = "Không thể đọc nguồn. Kiểm tra file video hoặc webcam đang chọn." if status else None
             except Exception as exc:
                 error = str(exc)
@@ -461,6 +475,7 @@ class VideoStudio:
             self.notice.set(f"{method_names} · Frame {index}/{total or '?'} · Cảnh {scene}")
 
     def _poll(self):
+        self._show_knn_debug()
         try:
             self._show_progress(self.progress.get_nowait())
         except Empty:
@@ -489,6 +504,42 @@ class VideoStudio:
             self._load_export(result)
         elif preview_ended:
             self.notice.set("Đã dừng xem trực tiếp." if self.cancel.is_set() else "Đã phát xong video.")
+
+    def _open_knn_debug(self, methods):
+        self._close_knn_debug()
+        if not self.knn_debug.get():
+            return None
+        window = tk.Toplevel(self.root)
+        window.title("Debug KNN")
+        window.geometry("875x710")
+        window.protocol("WM_DELETE_WINDOW", self._close_knn_debug)
+        self.knn_debug_window = window
+        tabs = ttk.Notebook(window)
+        tabs.pack(fill="both", expand=True)
+        for method in methods:
+            surface = VideoSurface(tabs)
+            tabs.add(surface, text=METHOD_TITLES[method])
+            self.knn_debug_surfaces[method] = surface
+        return self._queue_knn_debug
+
+    def _queue_knn_debug(self, method, frame):
+        with self.knn_debug_lock:
+            if self.knn_debug_window is not None:
+                self.knn_debug_frames[method] = frame
+
+    def _show_knn_debug(self):
+        with self.knn_debug_lock:
+            pending, self.knn_debug_frames = self.knn_debug_frames, {}
+        for method, frame in pending.items():
+            self.knn_debug_surfaces[method].show(frame)
+
+    def _close_knn_debug(self):
+        with self.knn_debug_lock:
+            window, self.knn_debug_window = self.knn_debug_window, None
+            self.knn_debug_frames.clear()
+        if window is not None:
+            self.knn_debug_surfaces.clear()
+            window.destroy()
 
     def _close_playback(self):
         self._stop_playback()
@@ -664,4 +715,5 @@ class VideoStudio:
                             else "Đang lưu phần video đã phân tích…")
             return
         self._close_playback()
+        self._close_knn_debug()
         self.root.destroy()

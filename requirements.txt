@@ -1,5 +1,8 @@
 opencv-python==4.12.0.88
 scenedetect==0.6.7.1
 numpy==2.2.6
+scikit-learn==1.6.1
+scikit-image==0.25.2
+joblib==1.6.0
 dlib-bin==20.0.1.post1; sys_platform == "win32"
 dlib==20.0.1; sys_platform != "win32"

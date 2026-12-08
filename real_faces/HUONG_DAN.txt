@@ -1,0 +1,6 @@
+﻿Mở review.jpg để xem danh sách. Mở PNG gốc trong unlabeled nếu cần xem kỹ.
+Chuyển từng PNG vào một thư mục theo nhãn bạn xác nhận. Giữ nguyên tên file.
+normal = không kính, không khẩu trang. glasses = chỉ kính.
+mask = chỉ khẩu trang. mask_glasses = có cả kính và khẩu trang.
+Ảnh chưa chắc có thể để trong unlabeled. Báo khi bạn đã hoàn tất soát và muốn chốt các ảnh đã chuyển.
+source_manifest.csv giữ nguồn từng ảnh. labels.csv sẽ được tạo sau khi xác nhận nhãn.

@@ -89,7 +89,7 @@ def recognition_label(mask, glasses):
     return "normal"
 
 
-def draw_overlay(frame, boxes, method, fps, results=None, *, show_labels=False):
+def draw_overlay(frame, boxes, method, fps, results=None, *, show_labels=False, face_labels=None):
     """Draw orange face rectangles and optionally label their lower edges."""
     height, width = frame.shape[:2]
     for index, (x1,y1,x2,y2) in enumerate(boxes):
@@ -97,8 +97,12 @@ def draw_overlay(frame, boxes, method, fps, results=None, *, show_labels=False):
         x1,y1,x2,y2 = upright_face_box((x1,y1,x2,y2),method,result.quad if result else ())
         cv2.rectangle(frame,(x1,y1),(x2-1,y2-1),(0,100,255),2,
                       lineType=cv2.LINE_AA if method == 'lbp' else cv2.LINE_8)
-        if show_labels and result is not None:
+        label = None
+        if face_labels is not None:
+            label = face_labels[index]
+        elif show_labels and result is not None:
             label = recognition_label(result.mask, result.glasses)
+        if label:
             font, scale, padding = cv2.FONT_HERSHEY_SIMPLEX, .55, 3
             (tw, th), baseline = cv2.getTextSize(label,font,scale,1)
             label_width, label_height = tw+2*padding, th+baseline+2*padding

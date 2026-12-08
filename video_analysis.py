@@ -16,6 +16,7 @@ from scenedetect.detectors import ContentDetector
 from scenedetect.scene_detector import FlashFilter
 
 from detectors import DetectorConfig
+from face_classification import DISPLAY_NAMES, VideoFaceLabels, load_face_knn
 from helper import VideoPaths, write_image
 from maskdetection import MaskDetector
 from realtime import VideoDetector, clip_box, deduplicate_faces
@@ -93,14 +94,14 @@ class TrackIds:
         return deduplicate_faces(tagged)
 
 
-def attributes(face):
-    return (
-        {"Mask": "Mask", "No mask": "No Mask"}.get(face.mask, "Unknown"),
-        {"Glasses?": "Glasses", "No glasses?": "No Glasses"}.get(face.glasses, "Unknown"),
-    )
+def attributes(label):
+    if label is None:
+        return None, None
+    index = DISPLAY_NAMES.index(label)
+    return ("Mask" if index & 2 else "No Mask", "Glasses" if index & 1 else "No Glasses")
 
 
-def render_analysis(frame, faces, method, blur, *, show_face_details=True):
+def render_analysis(frame, faces, method, blur, *, show_face_details=True, face_labels=None):
     """Annotate the result. Blur only the tracked face regions when requested."""
     image = frame.copy()
     if blur:
@@ -115,7 +116,8 @@ def render_analysis(frame, faces, method, blur, *, show_face_details=True):
                 reduced = cv2.resize(roi, (6,6), interpolation=cv2.INTER_AREA)
                 soft = cv2.resize(cv2.GaussianBlur(reduced,(5,5),0), (r-x,bottom-y))
                 roi[:] = soft
-    draw_overlay(image,[face.box for face in faces],method,None,faces,show_labels=show_face_details)
+    draw_overlay(image, [face.box for face in faces], method, None, faces,
+                 show_labels=show_face_details, face_labels=face_labels)
     if not show_face_details:
         return image
     for face in faces:
@@ -184,10 +186,10 @@ def _csv(db, path, query, args=()):
         writer.writerows(cursor)
 
 
-def _record(db, folder, run_id, method, index, seconds, scene, faces, frame, raw, saved, crops):
+def _record(db, folder, run_id, method, index, seconds, scene, faces, labels, frame, raw, saved, crops):
     db.execute("INSERT INTO frames VALUES (?,?,?,?,?)", (run_id,index,scene,seconds,len(faces)))
     sx, sy = raw.shape[1]/frame.shape[1], raw.shape[0]/frame.shape[0]
-    for face in faces:
+    for face, label in zip(faces, labels, strict=True):
         if face.track_id not in saved:
             relative = None
             if crops:
@@ -200,17 +202,18 @@ def _record(db, folder, run_id, method, index, seconds, scene, faces, frame, raw
             db.execute("INSERT INTO tracks VALUES (?,?,?)", (run_id,face.track_id,relative))
             saved.add(face.track_id)
         db.execute("INSERT INTO observations VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
-                   (run_id,index,face.track_id,*face.box,*attributes(face),face.source,
+                   (run_id,index,face.track_id,*face.box,*attributes(label),face.source,
                     face.score,face.score_source))
 
 
 class _MethodRun:
     def __init__(self, db, paths, folder, source, method, config, fps, crops, blur, scan_interval,
-                 *, show_face_details, measure_fps):
+                 *, show_face_details, measure_fps, knn_debug_sink):
         self.folder, self.method, self.fps = folder, method, fps
         self.crops, self.blur = crops, blur
         self.ids = TrackIds()
         self.detector = VideoDetector(lambda: MaskDetector(method,config), method, interval=scan_interval)
+        self.labeler = VideoFaceLabels(load_face_knn(method), debug_sink=knn_debug_sink)
         self.writer = None
         self.saved = set()
         self.frames = self.count = self.peak = 0
@@ -229,13 +232,16 @@ class _MethodRun:
             "INSERT INTO runs(method,source,started_at,fps,video,blurred) VALUES (?,?,?,?,?,?)",
             (method,str(source),now,fps,self.video.name,int(blur))).lastrowid
 
-    def process(self, frame, detail, seconds, new_scene):
+    def process(self, frame, raw, detail, seconds, new_scene):
         start = time.perf_counter()
         if new_scene:
             self.ids.reset_scene()
             self.detector.reset_scene()
+            self.labeler.reset()
         faces = self.ids.update(self.detector.process(frame,seconds,detail),seconds)
-        image = render_analysis(frame,faces,self.method,self.blur,show_face_details=self.show_face_details)
+        labels = self.labeler.labels(frame, faces, seconds, source_frame=raw)
+        image = render_analysis(frame, faces, self.method, self.blur,
+                                show_face_details=self.show_face_details, face_labels=labels)
         h,w = image.shape[:2]
         if self.writer is None:
             self.writer = cv2.VideoWriter(str(self.output),cv2.VideoWriter_fourcc(*"mp4v"),
@@ -249,12 +255,12 @@ class _MethodRun:
         self.processing_seconds += duration
         if self.fps_meter is not None:
             self.fps_meter.update(duration)
-        return image, faces
+        return image, faces, labels
 
-    def record(self, db, index, seconds, scene, faces, frame, raw):
+    def record(self, db, index, seconds, scene, faces, labels, frame, raw):
         if db is not None:
             _record(db,self.folder,self.id,self.method,index,seconds,scene,
-                    faces,frame,raw,self.saved,self.crops)
+                    faces,labels,frame,raw,self.saved,self.crops)
         else:
             self.face_counts.append(len(faces))
         self.frames += 1
@@ -288,7 +294,7 @@ def _read_analysis_frame(capture, width):
 
 
 def _analyze_runs(db, folder, source, methods, config, width, crops, blur, cancel, progress,
-                  max_frames, scan_interval, fps_sink, show_face_details):
+                  max_frames, scan_interval, fps_sink, show_face_details, knn_debug_sink):
     runs = []
     status = "failed"
     try:
@@ -307,7 +313,8 @@ def _analyze_runs(db, folder, source, methods, config, width, crops, blur, cance
             scenes = ContentDetector(min_scene_len=max(1,round(.6*fps)), filter_mode=FlashFilter.Mode.SUPPRESS)
             for method in methods:
                 run = _MethodRun(db,paths,folder,source,method,config,fps,crops,blur,scan_interval,
-                                 show_face_details=show_face_details,measure_fps=fps_sink is not None)
+                                 show_face_details=show_face_details,measure_fps=fps_sink is not None,
+                                 knn_debug_sink=knn_debug_sink)
                 runs.append(run)
                 resources.callback(run.close)
             if db is not None:
@@ -349,19 +356,19 @@ def _analyze_runs(db, folder, source, methods, config, width, crops, blur, cance
                 if parallel:
                     # Share the decode and scene boundary. Advance only after both
                     # detectors have produced their result for this source frame.
-                    futures = [workers.submit(run.process,frame,detail,seconds,new_scene) for run in runs]
+                    futures = [workers.submit(run.process,frame,raw,detail,seconds,new_scene) for run in runs]
                     results = [future.result() for future in futures]
                 else:
-                    results = [runs[0].process(frame,detail,seconds,new_scene)]
-                for run, (_,faces) in zip(runs,results):
-                    run.record(db,index,seconds,scene,faces,frame,raw)
+                    results = [runs[0].process(frame,raw,detail,seconds,new_scene)]
+                for run, (_,faces,labels) in zip(runs,results):
+                    run.record(db,index,seconds,scene,faces,labels,frame,raw)
                 index += 1
                 if db is not None and index % 120 == 0:
                     db.commit()
                 # Studio keeps just the newest completed frame pair. Publishing
                 # here also exposes quick tracking frames between slower scans.
                 if progress or fps_sink:
-                    for run, (image,faces) in zip(runs,results):
+                    for run, (image,faces,_) in zip(runs,results):
                         if fps_sink:
                             fps_sink(run.method,fps,run.fps_meter.value)
                         if progress:
@@ -379,7 +386,8 @@ def _analyze_runs(db, folder, source, methods, config, width, crops, blur, cance
 
 def analyze_video(source, destination, methods=("lbp",), *, config=None, width=640,
                   crops=False, blur=False, cancel=None, progress=None, max_frames=None,
-                  scan_interval=.15, fps_sink=None, show_face_details=True, reports=True):
+                  scan_interval=.15, fps_sink=None, show_face_details=True, reports=True,
+                  knn_debug_sink=None):
     """Return a history path, or in-memory playback metadata when reports is false."""
     from helper import IMAGE_EXTENSIONS
     source = Path(source).expanduser().resolve()
@@ -406,7 +414,7 @@ def analyze_video(source, destination, methods=("lbp",), *, config=None, width=6
                 db = resources.enter_context(closing(sqlite3.connect(history)))
                 db.executescript(SCHEMA)
             runs = (_analyze_runs(db,destination,source,methods,config,width,crops,blur,cancel,
-                                  progress,max_frames,scan_interval,fps_sink,show_face_details)
+                                  progress,max_frames,scan_interval,fps_sink,show_face_details,knn_debug_sink)
                     if not cancel.is_set() else [])
             if db is None:
                 videos = tuple(ExportedVideo(run.method, run.video, run.fps, run.analysis_fps, tuple(run.face_counts))

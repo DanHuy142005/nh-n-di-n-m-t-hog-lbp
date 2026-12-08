@@ -1,10 +1,12 @@
 """Local LBP/HOG face detection with mask/glasses support for webcam and video."""
 import argparse
+from concurrent.futures import Future
 import math
 import os
 from dataclasses import replace
 from pathlib import Path
 import sys
+from threading import Thread
 import time
 
 
@@ -168,7 +170,7 @@ def open_webcam(index):
     raise RuntimeError(f'Cannot open/read webcam: {index}')
 
 
-def run(args, *, frame_sink=None, stop_event=None, fps_sink=None, show_face_details=True):
+def run(args, *, frame_sink=None, stop_event=None, fps_sink=None, show_face_details=True, knn_debug_sink=None):
     startup_at = time.perf_counter()
     try:
         import cv2
@@ -176,6 +178,7 @@ def run(args, *, frame_sink=None, stop_event=None, fps_sink=None, show_face_deta
                            PreviewWindow, VideoPlayback, ProcessingFPS)
         from helper import IMAGE_EXTENSIONS, read_image, write_image, VideoPaths
         from maskdetection import MaskDetector
+        from face_classification import VideoFaceLabels, load_face_knn
     except ImportError as exc:
         print(f"Missing dependency: {exc}. Install requirements.txt", file=sys.stderr)
         return 1
@@ -187,6 +190,7 @@ def run(args, *, frame_sink=None, stop_event=None, fps_sink=None, show_face_deta
     first_frame_seconds = None
     playback = None
     preview = None
+    labeler = None
     previous_cv_threads = None
     try:
         config = detector_config(args)
@@ -210,13 +214,18 @@ def run(args, *, frame_sink=None, stop_event=None, fps_sink=None, show_face_deta
             if output and (output == Path(source) or output.exists() or
                            not output.parent.is_dir() or output.suffix.lower() not in IMAGE_EXTENSIONS):
                 raise RuntimeError("Image output must be a new image path in an existing directory")
-            frame, gray = preprocess(read_image(source), args.resize_width, args.method)
+            raw_frame = read_image(source)
+            frame, gray = preprocess(raw_frame, args.resize_width, args.method)
             results = analyzer.detect(frame, gray)
             boxes = [r.box for r in results]
-            frame = draw_overlay(frame, boxes, args.method, None, results)
+            labels = []
+            if results:
+                labeler = VideoFaceLabels(load_face_knn(args.method))
+                labels = labeler.labels(frame, results, 0., source_frame=raw_frame)
+            frame = draw_overlay(frame, boxes, args.method, None, results, face_labels=labels)
             print(f"Image faces: {len(boxes)}")
-            for index, result in enumerate(results or [], 1):
-                print(f"  Face {index}: {result.mask} | {result.glasses} | {result.source} | {result.box}")
+            for index, (result, label) in enumerate(zip(results, labels, strict=True), 1):
+                print(f"  Face {index}: {result.source} | {result.box}" + (f" | {label}" if label else ""))
             if output:
                 write_image(output, frame)
                 print(f"Image output: {output}")
@@ -253,6 +262,9 @@ def run(args, *, frame_sink=None, stop_event=None, fps_sink=None, show_face_deta
                 stream_detector = VideoDetector(factory,args.method)
         meter = FPSMeter()
         processing_fps = ProcessingFPS() if fps_sink is not None else None
+        classify_faces = not args.headless or output is not None or frame_sink is not None
+        async_labels = async_stream and output is None
+        pending_knn = None
         while True:
             if stop_event is not None and stop_event.is_set():
                 break
@@ -291,7 +303,25 @@ def run(args, *, frame_sink=None, stop_event=None, fps_sink=None, show_face_deta
                 results = (stream_detector.process(frame,detection_frame) if is_video
                            else stream_detector.process(frame))
             boxes = [r.box for r in results]
-            frame = draw_overlay(frame, boxes, args.method, meter.fps,results,show_labels=show_face_details)
+            face_labels = [None] * len(results)
+            if classify_faces and results and labeler is None:
+                if async_labels:
+                    if pending_knn is None:
+                        pending_knn = Future()
+
+                        def prepare_knn():
+                            pending_knn.set_result(load_face_knn(args.method))
+
+                        Thread(target=prepare_knn, name="face-knn-v2", daemon=True).start()
+                    if pending_knn.done():
+                        labeler = VideoFaceLabels(pending_knn.result(), debug_sink=knn_debug_sink, async_predictions=True)
+                else:
+                    labeler = VideoFaceLabels(load_face_knn(args.method), debug_sink=knn_debug_sink)
+            if labeler is not None:
+                timestamp = playback.position_seconds if playback else start - startup_at
+                face_labels = labeler.labels(frame, results, timestamp, source_frame=raw_frame)
+            frame = draw_overlay(frame, boxes, args.method, meter.fps, results,
+                                 show_labels=show_face_details, face_labels=face_labels)
             if not args.headless:
                 stats = stream_detector.stats()
                 displayed_fps = (processing_fps.value if processing_fps is not None else meter.fps or meter.average)
@@ -343,6 +373,8 @@ def run(args, *, frame_sink=None, stop_event=None, fps_sink=None, show_face_deta
         print(f"Error: {exc}", file=sys.stderr)
         status = 1
     finally:
+        if labeler is not None:
+            labeler.close()
         if stream_detector:
             try:
                 stream_detector.close()
@@ -405,14 +437,14 @@ def launch_app():
         print(f"Cannot open settings window: {exc}", file=sys.stderr)
         return 1
 
-    def preview(source, method, *, frame_sink=None, stop_event=None, fps_sink=None):
+    def preview(source, method, *, frame_sink=None, stop_event=None, fps_sink=None, knn_debug_sink=None):
         if not source:
             messagebox.showerror("Thi?u ngu?n", "Nh?p ch? s? webcam ho?c ch?n ?nh/video.", parent=root)
             return
         args = parse_args(["--source",source,"--method",method])
         if frame_sink is not None:
             return run(args,frame_sink=frame_sink,stop_event=stop_event,fps_sink=fps_sink,
-                       show_face_details=False)
+                       show_face_details=False,knn_debug_sink=knn_debug_sink)
         errors = io.StringIO()
         root.withdraw()
         try:
