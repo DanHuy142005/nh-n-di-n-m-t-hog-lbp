@@ -7,7 +7,7 @@ from unittest.mock import Mock, patch
 import cv2
 import numpy as np
 
-from face_classification import KNNVote, VideoFaceLabels
+from face_classification import KNNVote, SVMDecision, VideoFaceLabels
 from main import parse_args, run
 from maskdetection import FaceResult
 
@@ -25,8 +25,8 @@ def model_inputs(crop, _config):
     return {"glasses": cv2.resize(gray, (96, 48)), "mask": cv2.resize(gray, (96, 64))}
 
 
-def classifier_mock(*, method="HOG", **prediction):
-    return Mock(preprocess={}, method=method, predict=Mock(**prediction))
+def classifier_mock(*, method="HOG", family="KNN", **prediction):
+    return Mock(preprocess={}, method=method, family=family, predict=Mock(**prediction))
 
 
 def textured_frame(height, width):
@@ -99,6 +99,18 @@ class FaceClassificationTests(unittest.TestCase):
         self.assertEqual(VideoFaceLabels(None).labels(frame, [face((0, 0, 96, 96))], 0.), [None])
 
     @patch("face_classification.preprocess_rois", side_effect=model_inputs)
+    def test_svm_debug_displays_signed_scores(self, _prepare):
+        classifier = classifier_mock(family="SVM", return_value=[(SVMDecision(0, -.125), SVMDecision(1, .25))])
+        frame = textured_frame(96, 96)
+        labeler = VideoFaceLabels(classifier, debug_sink=Mock())
+        with patch("cv2.putText", wraps=cv2.putText) as put_text:
+            self.assertEqual(labeler.labels(frame, [face((0, 0, 96, 96))], 0.), ["Mask"])
+        lines = [call.args[1] for call in put_text.call_args_list]
+        self.assertIn("glasses: no  |  SVM score -0.125", lines)
+        self.assertIn("mask: yes  |  SVM score +0.250", lines)
+        self.assertFalse(any("vote" in line for line in lines))
+
+    @patch("face_classification.preprocess_rois", side_effect=model_inputs)
     def test_live_prediction_uses_a_snapshot_and_cannot_label_a_reused_track_id(self, prepare):
         worker = Mock(submit=Mock(side_effect=[Future(), Future()]))
         classifier = classifier_mock(side_effect=[[vote(1, 0)], [vote(0, 1)]])
@@ -118,7 +130,7 @@ class FaceClassificationTests(unittest.TestCase):
             labels.pending[1].set_result(predict(batch))
             self.assertEqual(labels.labels(saved, [second], .20), ["Mask"])
 
-    def test_embedded_webcam_overlay_uses_the_selected_knn(self):
+    def test_embedded_webcam_overlay_defaults_to_svm(self):
         for method, label, bits in (("hog", "Mask + Glasses", (1, 1)), ("lbp", "Mask", (0, 1))):
             with self.subTest(method=method):
                 frame = textured_frame(240, 320)
@@ -136,7 +148,8 @@ class FaceClassificationTests(unittest.TestCase):
                 webcam.stats.return_value = {"analysis_ms": None, "loading": False}
                 webcam.analyses = 0
                 webcam.analysis_seconds = 0.
-                classifier = classifier_mock(method=method.upper(), return_value=[vote(*bits)])
+                classifier = classifier_mock(method=method.upper(), family="SVM",
+                                             return_value=[tuple(SVMDecision(bit) for bit in bits)])
                 output = Mock()
 
                 def immediately(task, *args):
@@ -147,7 +160,7 @@ class FaceClassificationTests(unittest.TestCase):
                 with (
                     patch("main.open_webcam", return_value=(capture, frame)),
                     patch("realtime.WebcamDetector", return_value=webcam),
-                    patch("face_classification.load_face_knn", return_value=classifier) as load,
+                    patch("face_classification.load_face_classifier", return_value=classifier) as load,
                     patch("face_classification.preprocess_rois", side_effect=model_inputs),
                     patch("face_classification.ThreadPoolExecutor", return_value=Mock(submit=immediately)),
                     patch("main.Thread", side_effect=lambda *, target, **_: Mock(start=target)),
@@ -158,7 +171,7 @@ class FaceClassificationTests(unittest.TestCase):
                     args = parse_args(["--source", "0", "--method", method, "--resize-width", "320",
                                        "--max-frames", "4"])
                     self.assertEqual(run(args, frame_sink=output), 0)
-                load.assert_called_once_with(method)
+                load.assert_called_once_with(method, "svm")
                 labels = [call.args[1] for call in put_text.call_args_list]
                 self.assertIn(label, labels)
                 self.assertNotIn("normal", labels)

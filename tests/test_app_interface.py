@@ -42,7 +42,7 @@ class AppInterfaceTests(unittest.TestCase):
         def inspect():
             widgets=descendants(root)
             self.assertEqual({str(w.cget('text')) for w in widgets if isinstance(w,ttk.Checkbutton)},
-                             {'Làm mờ mặt trong MP4','Debug KNN'})
+                             {'Làm mờ mặt trong MP4','Debug Classification'})
             buttons=[w for w in widgets if isinstance(w,ttk.Button)]
             captions = {str(w.cget('text')) for w in buttons}
             self.assertTrue({'Chọn file','Bắt đầu','Thoát','Lưu video kết quả…','So sánh HOG/LBP…'} <= captions)
@@ -171,7 +171,7 @@ class AppInterfaceTests(unittest.TestCase):
         import tkinter as tk
         import cv2
         import numpy as np
-        from face_classification import KNNVote
+        from face_classification import SVMDecision
         from maskdetection import FaceResult
         from studio import VideoStudio
 
@@ -216,8 +216,8 @@ class AppInterfaceTests(unittest.TestCase):
                 writer.release()
             studio.source.set(str(source))
             classifiers = {
-                method: Mock(method=method.upper(), preprocess={},
-                             predict=Mock(return_value=[(KNNVote(1, 1., .5), KNNVote(mask, 1., .5))]))
+                method: Mock(method=method.upper(), family="SVM", preprocess={},
+                             predict=Mock(return_value=[(SVMDecision(1, .5), SVMDecision(mask, .5 if mask else -.5))]))
                 for method, mask in (("hog", 1), ("lbp", 0))
             }
             inputs = {"glasses": np.zeros((48, 96), np.uint8), "mask": np.zeros((64, 96), np.uint8)}
@@ -227,7 +227,7 @@ class AppInterfaceTests(unittest.TestCase):
                     output.mkdir()
                     with patch('studio.filedialog.askdirectory', return_value=str(output)), \
                          patch('video_analysis.VideoDetector', FixedDetector), \
-                         patch('video_analysis.load_face_knn', side_effect=classifiers.__getitem__) as load, \
+                         patch('video_analysis.load_face_classifier', side_effect=lambda method, _: classifiers[method]) as load, \
                          patch('face_classification.preprocess_rois', return_value=inputs), \
                          patch('cv2.putText', wraps=cv2.putText) as put_text, \
                          patch('video_analysis.sqlite3.connect', side_effect=AssertionError('Unexpected database')), \
@@ -237,6 +237,7 @@ class AppInterfaceTests(unittest.TestCase):
                         showerror.assert_not_called()
                     self.assertEqual([call.args[0] for call in load.call_args_list],
                                      ['hog', 'lbp'] if compare else ['lbp'])
+                    self.assertTrue(all(call.args[1] == "svm" for call in load.call_args_list))
                     labels = {call.args[1] for call in put_text.call_args_list if call.args[4] == .55}
                     expected = {"Glasses", "Mask + Glasses"} if compare else {"Glasses"}
                     self.assertTrue(expected <= labels)

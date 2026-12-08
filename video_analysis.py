@@ -16,7 +16,7 @@ from scenedetect.detectors import ContentDetector
 from scenedetect.scene_detector import FlashFilter
 
 from detectors import DetectorConfig
-from face_classification import DISPLAY_NAMES, VideoFaceLabels, load_face_knn
+from face_classification import DISPLAY_NAMES, VideoFaceLabels, load_face_classifier
 from helper import VideoPaths, write_image
 from maskdetection import MaskDetector
 from realtime import VideoDetector, clip_box, deduplicate_faces
@@ -208,12 +208,12 @@ def _record(db, folder, run_id, method, index, seconds, scene, faces, labels, fr
 
 class _MethodRun:
     def __init__(self, db, paths, folder, source, method, config, fps, crops, blur, scan_interval,
-                 *, show_face_details, measure_fps, knn_debug_sink):
+                 *, show_face_details, measure_fps, knn_debug_sink, classifier_family):
         self.folder, self.method, self.fps = folder, method, fps
         self.crops, self.blur = crops, blur
         self.ids = TrackIds()
         self.detector = VideoDetector(lambda: MaskDetector(method,config), method, interval=scan_interval)
-        self.labeler = VideoFaceLabels(load_face_knn(method), debug_sink=knn_debug_sink)
+        self.labeler = VideoFaceLabels(load_face_classifier(method, classifier_family), debug_sink=knn_debug_sink)
         self.writer = None
         self.saved = set()
         self.frames = self.count = self.peak = 0
@@ -294,7 +294,7 @@ def _read_analysis_frame(capture, width):
 
 
 def _analyze_runs(db, folder, source, methods, config, width, crops, blur, cancel, progress,
-                  max_frames, scan_interval, fps_sink, show_face_details, knn_debug_sink):
+                  max_frames, scan_interval, fps_sink, show_face_details, knn_debug_sink, classifier_family):
     runs = []
     status = "failed"
     try:
@@ -314,7 +314,7 @@ def _analyze_runs(db, folder, source, methods, config, width, crops, blur, cance
             for method in methods:
                 run = _MethodRun(db,paths,folder,source,method,config,fps,crops,blur,scan_interval,
                                  show_face_details=show_face_details,measure_fps=fps_sink is not None,
-                                 knn_debug_sink=knn_debug_sink)
+                                 knn_debug_sink=knn_debug_sink,classifier_family=classifier_family)
                 runs.append(run)
                 resources.callback(run.close)
             if db is not None:
@@ -387,9 +387,11 @@ def _analyze_runs(db, folder, source, methods, config, width, crops, blur, cance
 def analyze_video(source, destination, methods=("lbp",), *, config=None, width=640,
                   crops=False, blur=False, cancel=None, progress=None, max_frames=None,
                   scan_interval=.15, fps_sink=None, show_face_details=True, reports=True,
-                  knn_debug_sink=None):
+                  knn_debug_sink=None, classifier_family="svm"):
     """Return a history path, or in-memory playback metadata when reports is false."""
     from helper import IMAGE_EXTENSIONS
+    if classifier_family not in ("svm", "knn"):
+        raise ValueError("classifier_family must be svm or knn")
     source = Path(source).expanduser().resolve()
     if not source.is_file() or source.suffix.lower() in IMAGE_EXTENSIONS:
         raise ValueError("Chọn một file video hợp lệ để phân tích.")
@@ -414,7 +416,8 @@ def analyze_video(source, destination, methods=("lbp",), *, config=None, width=6
                 db = resources.enter_context(closing(sqlite3.connect(history)))
                 db.executescript(SCHEMA)
             runs = (_analyze_runs(db,destination,source,methods,config,width,crops,blur,cancel,
-                                  progress,max_frames,scan_interval,fps_sink,show_face_details,knn_debug_sink)
+                                  progress,max_frames,scan_interval,fps_sink,show_face_details,knn_debug_sink,
+                                  classifier_family)
                     if not cancel.is_set() else [])
             if db is None:
                 videos = tuple(ExportedVideo(run.method, run.video, run.fps, run.analysis_fps, tuple(run.face_counts))

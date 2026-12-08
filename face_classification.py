@@ -28,6 +28,7 @@ TRACK_GAP = .70
 logger = logging.getLogger(__name__)
 _cascade_cache = local()
 _model_locks = {method: Lock() for method in ("hog", "lbp")}
+_experiment_lock = Lock()
 
 
 def _roi_cascade(filename):
@@ -155,24 +156,52 @@ class KNNVote:
     distance: float | None = None
 
 
+@dataclass(frozen=True)
+class SVMDecision:
+    present: int
+    margin: float | None = None
+
+
 @lru_cache(maxsize=3)
 def _cascade_hash(filename):
     return hashlib.sha256((Path(cv2.data.haarcascades) / filename).read_bytes()).hexdigest()
 
 
-class FaceKNN:
+def _preprocess_hashes(config):
+    if (config["version"], config["color"], config["warp"], config["resize"]) != (
+            "eye_pair_then_face_box_v1", "BGR_to_gray_uint8", "linear_reflect_101", "area_down_linear_up"):
+        raise ValueError("Unsupported classification preprocessing")
+    names = (config["face_cascade"], *config["eye_cascades"])
+    return {name: _cascade_hash(name) for name in names}
+
+
+def _validate_feature_size(model, config, method, attribute, params):
+    example = np.zeros(config["size_hw"][attribute], dtype=np.uint8)
+    if feature_vector(example, method, params).size != model.n_features_in_:
+        raise ValueError(f"Unexpected feature vector length for {method} {attribute}")
+
+
+class FaceClassifier:
+    def predict(self, rois, *, diagnostics=False):
+        batches = []
+        for attribute in ATTRIBUTES:
+            matrix = np.stack([feature_vector(sample[attribute], self.method, self.params[attribute])
+                               for sample in rois])
+            batches.append(self._attribute_votes(self.models[attribute], matrix, diagnostics))
+        return list(zip(*batches, strict=True))
+
+
+class FaceKNN(FaceClassifier):
+    family = "KNN"
+
     def __init__(self, bundles, method):
         from sklearn.neighbors import KNeighborsClassifier
 
         self.method = method.upper()
         self.preprocess = bundles["glasses"]["preprocess"]
         config = self.preprocess
-        if (config["version"], config["color"], config["warp"], config["resize"]) != (
-                "eye_pair_then_face_box_v1", "BGR_to_gray_uint8", "linear_reflect_101", "area_down_linear_up"):
-            raise ValueError("Unsupported V2 preprocessing")
         self.models, self.params = {}, {}
-        names = (config["face_cascade"], *config["eye_cascades"])
-        hashes = {name: _cascade_hash(name) for name in names}
+        hashes = _preprocess_hashes(config)
         for attribute in ATTRIBUTES:
             bundle = bundles[attribute]
             model = bundle["model"]
@@ -187,19 +216,9 @@ class FaceKNN:
                     or model.effective_metric_ != "euclidean" or model.algorithm != "brute"):
                 raise ValueError(f"Incompatible V2 bundle for {self.method} {attribute}")
             params = bundle["feature_params"]
-            example = np.zeros(config["size_hw"][attribute], dtype=np.uint8)
-            if feature_vector(example, self.method, params).size != model.n_features_in_:
-                raise ValueError(f"Unexpected feature vector length for {self.method} {attribute}")
+            _validate_feature_size(model, config, self.method, attribute, params)
             model.n_jobs = 1
             self.models[attribute], self.params[attribute] = model, params
-
-    def predict(self, rois, *, diagnostics=False):
-        batches = []
-        for attribute, model in self.models.items():
-            matrix = np.stack([feature_vector(sample[attribute], self.method, self.params[attribute])
-                               for sample in rois])
-            batches.append(self._attribute_votes(model, matrix, diagnostics))
-        return list(zip(*batches, strict=True))
 
     @staticmethod
     def _attribute_votes(model, matrix, diagnostics):
@@ -222,6 +241,91 @@ class FaceKNN:
             means[close] = model.kneighbors(matrix[close])[0].mean(axis=1)
         return [KNNVote(int(winner), float(share), float(distance))
                 for winner, share, distance in zip(winners, shares, means, strict=True)]
+
+
+class ExperimentClassifier(FaceClassifier):
+    def __init__(self, bundle, method, family):
+        from sklearn.neighbors import KNeighborsClassifier
+        from sklearn.svm import SVC
+
+        self.method, self.family = method.upper(), family.upper()
+        self.preprocess = bundle["preprocess"]
+        if (bundle["experiment"] != "real_test_knn_svm" or tuple(bundle["class_names"]) != CLASS_NAMES
+                or bundle["binary_labels"] != {0: "no", 1: "yes"}
+                or bundle["combination"] != "glasses + 2 * mask" or bundle["vector_normalization"] != "l2"
+                or bundle["cascade_sha256"] != _preprocess_hashes(self.preprocess)):
+            raise ValueError("Incompatible experiment preprocessing or labels")
+        params = bundle["feature_params"][self.method]
+        self.models, self.params = {}, {}
+        for attribute in ATTRIBUTES:
+            key = self.method, self.family, attribute
+            model = bundle["models"][key]
+            selected = bundle["selected"][key]
+            estimator = {"SVM": SVC, "KNN": KNeighborsClassifier}[self.family]
+            if (not isinstance(model, estimator) or not np.array_equal(model.classes_, (0, 1))
+                    or any(model.get_params()[name] != value for name, value in selected.items())):
+                raise ValueError(f"Incompatible estimator for {self.method}-{self.family} {attribute}")
+            _validate_feature_size(model, self.preprocess, self.method, attribute, params)
+            self.models[attribute], self.params[attribute] = model, params
+        if self.family == "KNN":
+            for model in self.models.values():
+                model.n_jobs = 1
+
+    def _attribute_votes(self, model, matrix, diagnostics):
+        if self.family == "SVM":
+            matrix = np.ascontiguousarray(matrix, dtype=np.float64)
+            if not diagnostics:
+                return [SVMDecision(int(value)) for value in model.predict(matrix)]
+            # Reuse the binary decision to avoid a second kernel pass in Debug.
+            scores = model.decision_function(matrix)
+            predicted = (scores > 0).astype(np.intp)
+            boundary = scores == 0
+            if boundary.any():
+                predicted[boundary] = model.predict(matrix[boundary])
+            return [SVMDecision(int(value), float(score))
+                    for value, score in zip(predicted, scores, strict=True)]
+        if (model.weights == "uniform" and model.effective_metric_ == "euclidean"
+                and model.algorithm == "brute" and model.n_neighbors % 2):
+            return FaceKNN._attribute_votes(model, matrix, diagnostics)
+        predicted = model.predict(matrix)
+        if not diagnostics:
+            return [KNNVote(int(value)) for value in predicted]
+        shares = model.predict_proba(matrix)[np.arange(len(matrix)), predicted]
+        distances = model.kneighbors(matrix)[0].mean(axis=1)
+        return [KNNVote(int(value), float(share), float(distance))
+                for value, share, distance in zip(predicted, shares, distances, strict=True)]
+
+
+@lru_cache(maxsize=1)
+def _experiment_bundle():
+    import joblib
+    import sklearn
+    from sklearn.exceptions import InconsistentVersionWarning
+    import warnings
+
+    path = ROOT / "models" / "experiment" / "face_knn_svm_experiment.joblib"
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", InconsistentVersionWarning)
+        bundle = joblib.load(path)
+    expected = bundle["versions"]["scikit-learn"]
+    if expected != sklearn.__version__:
+        raise ValueError(f"Experiment requires scikit-learn {expected}; installed {sklearn.__version__}")
+    return bundle
+
+
+def load_face_classifier(method, family="svm"):
+    # Comparison uses both pipelines. Read the shared bundle only once.
+    with _experiment_lock:
+        return _load_face_classifier(method, family)
+
+
+@lru_cache(maxsize=4)
+def _load_face_classifier(method, family):
+    try:
+        return ExperimentClassifier(_experiment_bundle(), method, family)
+    except Exception as exc:
+        logger.warning("%s-%s classification unavailable: %s", method.upper(), family.upper(), exc)
+        return None
 
 
 def load_face_knn(method):
@@ -310,14 +414,14 @@ def _match_track(face, previous, anonymous):
     return matches[0] if len(matches) == 1 else None
 
 
-def _debug_image(method, samples, now):
+def _debug_image(method, samples, now, *, family):
     shown = samples[:8]
     columns = min(2, len(shown))
     card_width, card_height, header = 420, 165, 30
     canvas = np.full((header + math.ceil(len(shown)/columns)*card_height, columns*card_width, 3), 24, np.uint8)
     font = cv2.FONT_HERSHEY_SIMPLEX
     line_color = (233, 233, 233)
-    cv2.putText(canvas, f"{method.upper()} V2  |  {now:.2f}s  |  {len(shown)}/{len(samples)} faces sampled",
+    cv2.putText(canvas, f"{method.upper()}-{family}  |  {now:.2f}s  |  {len(shown)}/{len(samples)} faces sampled",
                 (8, 20), font, .55, line_color, 1, cv2.LINE_AA)
     for i, (track, crop, rois, votes, reason) in enumerate(shown):
         left, top = (i % columns)*card_width, header + (i // columns)*card_height
@@ -339,7 +443,9 @@ def _debug_image(method, samples, now):
         if votes is not None:
             for name, vote, y in zip(ATTRIBUTES, votes, (101, 119), strict=True):
                 present = "yes" if vote.present else "no"
-                lines.append((f"{name}: {present}  |  vote {vote.share:.0%}  |  mean d {vote.distance:.3f}", 114, y))
+                score = (f"SVM score {vote.margin:+.3f}" if isinstance(vote, SVMDecision)
+                         else f"vote {vote.share:.0%}  |  mean d {vote.distance:.3f}")
+                lines.append((f"{name}: {present}  |  {score}", 114, y))
         track_id = track.track_id if track.track_id is not None else "-"
         status = reason if votes is None else "Raw: " + _combined_label(tuple(vote.present for vote in votes))
         lines.append((f"Track {track_id}  {w}x{h}  |  {status}", 8, 137))
@@ -357,7 +463,7 @@ class VideoFaceLabels:
         self.classifier = classifier
         self.tracks = []
         self.debug_sink = debug_sink
-        self.worker = (ThreadPoolExecutor(max_workers=1, thread_name_prefix="knn-v2")
+        self.worker = (ThreadPoolExecutor(max_workers=1, thread_name_prefix="face-classification")
                        if async_predictions and classifier is not None else None)
         self.pending = None
 
@@ -422,11 +528,12 @@ class VideoFaceLabels:
                 elif due:
                     self._update_votes(self._predict(due), usable, now, debug_samples)
         except (ImportError, KeyError, OSError, TypeError, ValueError, RuntimeError, cv2.error) as exc:
-            logger.warning("V2 labels disabled for this video: %s", exc)
+            logger.warning("Classification disabled for this video: %s", exc)
             self.classifier = None
             self.reset()
             return [None] * len(faces)
         self.tracks = [track for track, _ in visible] + previous
         if debug_samples:
-            self.debug_sink(self.classifier.method.lower(), _debug_image(self.classifier.method, debug_samples, now))
+            self.debug_sink(self.classifier.method.lower(),
+                            _debug_image(self.classifier.method, debug_samples, now, family=self.classifier.family))
         return [None if reason else track.label for track, reason in visible]

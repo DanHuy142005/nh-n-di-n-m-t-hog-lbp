@@ -195,7 +195,7 @@ class VideoStudio:
         blur_toggle = ttk.Checkbutton(self.tools_panel, text="Làm mờ mặt trong MP4", variable=self.blur)
         blur_toggle.pack(anchor="w", pady=(0, 9))
         self.actions.append(blur_toggle)
-        debug_toggle = ttk.Checkbutton(self.tools_panel, text="Debug KNN", variable=self.knn_debug)
+        debug_toggle = ttk.Checkbutton(self.tools_panel, text="Debug Classification", variable=self.knn_debug)
         debug_toggle.pack(anchor="w", pady=(0, 9))
         self.actions.append(debug_toggle)
         self._button(self.tools_panel, "Lưu video kết quả…", lambda: self.start(False),
@@ -510,7 +510,7 @@ class VideoStudio:
         if not self.knn_debug.get():
             return None
         window = tk.Toplevel(self.root)
-        window.title("Debug KNN")
+        window.title("Debug Classification")
         window.geometry("875x710")
         window.protocol("WM_DELETE_WINDOW", self._close_knn_debug)
         self.knn_debug_window = window

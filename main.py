@@ -42,6 +42,8 @@ def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--source", default="0")
     parser.add_argument("--method", choices=("lbp", "hog"), default="lbp")
+    parser.add_argument("--classifier", choices=("svm", "knn"), default="svm",
+                        help="Accessory classifier from the experiment bundle (default: svm)")
     parser.add_argument("--resize-width", type=nonnegative, default=640)
     parser.add_argument("--scale-factor", type=scale_factor, default=1.1)
     parser.add_argument("--min-neighbors", type=nonnegative, default=4)
@@ -89,7 +91,7 @@ def run_analysis(args):
         methods = ("hog","lbp") if args.compare else (args.method,)
         result = analyze_video(args.source,args.report_dir,methods,config=detector_config(args),
                                width=args.resize_width,crops=args.face_crops,blur=args.blur,
-                               cancel=Event(),max_frames=args.max_frames)
+                               cancel=Event(),max_frames=args.max_frames,classifier_family=args.classifier)
         print(f"Analysis saved: {result}")
         return 0
     except KeyboardInterrupt:
@@ -178,7 +180,7 @@ def run(args, *, frame_sink=None, stop_event=None, fps_sink=None, show_face_deta
                            PreviewWindow, VideoPlayback, ProcessingFPS)
         from helper import IMAGE_EXTENSIONS, read_image, write_image, VideoPaths
         from maskdetection import MaskDetector
-        from face_classification import VideoFaceLabels, load_face_knn
+        from face_classification import VideoFaceLabels, load_face_classifier
     except ImportError as exc:
         print(f"Missing dependency: {exc}. Install requirements.txt", file=sys.stderr)
         return 1
@@ -220,7 +222,7 @@ def run(args, *, frame_sink=None, stop_event=None, fps_sink=None, show_face_deta
             boxes = [r.box for r in results]
             labels = []
             if results:
-                labeler = VideoFaceLabels(load_face_knn(args.method))
+                labeler = VideoFaceLabels(load_face_classifier(args.method, args.classifier))
                 labels = labeler.labels(frame, results, 0., source_frame=raw_frame)
             frame = draw_overlay(frame, boxes, args.method, None, results, face_labels=labels)
             print(f"Image faces: {len(boxes)}")
@@ -264,7 +266,7 @@ def run(args, *, frame_sink=None, stop_event=None, fps_sink=None, show_face_deta
         processing_fps = ProcessingFPS() if fps_sink is not None else None
         classify_faces = not args.headless or output is not None or frame_sink is not None
         async_labels = async_stream and output is None
-        pending_knn = None
+        pending_classifier = None
         while True:
             if stop_event is not None and stop_event.is_set():
                 break
@@ -306,17 +308,18 @@ def run(args, *, frame_sink=None, stop_event=None, fps_sink=None, show_face_deta
             face_labels = [None] * len(results)
             if classify_faces and results and labeler is None:
                 if async_labels:
-                    if pending_knn is None:
-                        pending_knn = Future()
+                    if pending_classifier is None:
+                        pending_classifier = Future()
 
-                        def prepare_knn():
-                            pending_knn.set_result(load_face_knn(args.method))
+                        def prepare_classifier():
+                            pending_classifier.set_result(load_face_classifier(args.method, args.classifier))
 
-                        Thread(target=prepare_knn, name="face-knn-v2", daemon=True).start()
-                    if pending_knn.done():
-                        labeler = VideoFaceLabels(pending_knn.result(), debug_sink=knn_debug_sink, async_predictions=True)
+                        Thread(target=prepare_classifier, name="face-classifier-load", daemon=True).start()
+                    if pending_classifier.done():
+                        labeler = VideoFaceLabels(pending_classifier.result(), debug_sink=knn_debug_sink,
+                                                  async_predictions=True)
                 else:
-                    labeler = VideoFaceLabels(load_face_knn(args.method), debug_sink=knn_debug_sink)
+                    labeler = VideoFaceLabels(load_face_classifier(args.method, args.classifier), debug_sink=knn_debug_sink)
             if labeler is not None:
                 timestamp = playback.position_seconds if playback else start - startup_at
                 face_labels = labeler.labels(frame, results, timestamp, source_frame=raw_frame)

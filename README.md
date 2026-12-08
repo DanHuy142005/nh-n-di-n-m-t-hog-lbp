@@ -2,9 +2,9 @@
 
 Face Studio là chương trình tìm vị trí khuôn mặt trong ảnh, video hoặc webcam. Chương trình vẽ khung quanh từng mặt, đếm số mặt trong khung hình và cho phép xem kết quả của HOG và LBP cạnh nhau trên cùng một video.
 
-Mỗi chế độ HOG hoặc LBP dùng cặp model trong `models/v2` để dự đoán kính và khẩu trang riêng biệt rồi ghép thành **Normal**, **Glasses**, **Mask** hoặc **Mask + Glasses**. Chương trình cắt mặt từ frame gốc và căn chỉnh hai vùng như trong `Face_Classification_KNN_V2.ipynb`. Nhãn xuất hiện ngay khi có dự đoán đầu tiên. Sau đó, mỗi thuộc tính chỉ đổi khi có ít nhất ba phiếu đồng ý trong năm lần lấy mẫu gần nhất của cùng khuôn mặt. Mặt nhỏ, mờ hoặc bị cắt nhiều chỉ hiện viền. Model V1 vẫn có trong `models` để đối chiếu bằng notebook.
+Mỗi chế độ HOG hoặc LBP mặc định dùng hai model SVM trong `models/experiment/face_knn_svm_experiment.joblib` để dự đoán kính và khẩu trang riêng rồi ghép thành **Normal**, **Glasses**, **Mask** hoặc **Mask + Glasses**. Chương trình cắt mặt từ frame gốc và xử lý hai vùng như trong `Face_Classification_KNN_SVM_Experiment.ipynb`. Sau lần dự đoán đầu, mỗi thuộc tính chỉ đổi khi có ít nhất ba phiếu đồng ý trong năm lần lấy mẫu gần nhất của cùng khuôn mặt. Mặt nhỏ, mờ hoặc bị cắt nhiều chỉ hiện viền. Để chạy model KNN của cùng thí nghiệm, thêm `--classifier knn` vào lệnh `python main.py --source ... --method hog` hoặc dùng `--method lbp`.
 
-Để kiểm tra dự đoán, bật **Debug KNN** trước khi chạy video hoặc webcam. Cửa sổ riêng hiển thị vùng mặt cắt từ nguồn, hai ảnh xám đưa vào model, dự đoán kính và khẩu trang, tỷ lệ phiếu, khoảng cách trung bình tới các láng giềng và nhãn sau biểu quyết. Tỷ lệ phiếu mô tả mức đồng thuận giữa các láng giềng. Khi so sánh hai phương pháp, chọn tab HOG hoặc LBP để xem từng bên.
+Để kiểm tra dự đoán, bật **Debug Classification** trước khi chạy video hoặc webcam. Cửa sổ riêng hiển thị ảnh mặt nguồn, hai vùng đưa vào model, điểm quyết định SVM (`decision_function`) cho từng thuộc tính và nhãn sau biểu quyết. Điểm dương nghiêng về có, điểm âm nghiêng về không. Khi so sánh hai phương pháp, chọn tab HOG hoặc LBP để xem từng bên.
 
 ## Dàn ý PowerPoint
 
