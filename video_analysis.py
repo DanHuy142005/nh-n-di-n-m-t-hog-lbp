@@ -384,7 +384,7 @@ def _analyze_runs(db, folder, source, methods, config, width, crops, blur, cance
     return runs
 
 
-def analyze_video(source, destination, methods=("lbp",), *, config=None, width=640,
+def analyze_video(source, destination, methods=("hog",), *, config=None, width=640,
                   crops=False, blur=False, cancel=None, progress=None, max_frames=None,
                   scan_interval=.15, fps_sink=None, show_face_details=True, reports=True,
                   knn_debug_sink=None, classifier_family="svm"):

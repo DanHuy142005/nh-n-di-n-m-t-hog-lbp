@@ -29,9 +29,9 @@ class DetectionTests(unittest.TestCase):
 
     def test_cli(self):
         args = parse_args([])
-        self.assertEqual((args.source, args.method, args.resize_width), ('0','lbp',640))
+        self.assertEqual((args.source, args.method, args.resize_width), ('0','hog',640))
         self.assertEqual(resolve_source('12'),12)
-        for argv in (['--method','cnn'], ['--resize-width','-1'], ['--upsample','-1'],
+        for argv in (['--method','cnn'], ['--method','lbp'], ['--resize-width','-1'], ['--upsample','-1'],
                      ['--min-size','0','30'], ['--min-neighbors','-1'],
                      ['--scale-factor','1'], ['--scale-factor','nan'], ['--scale-factor','inf'],
                      ['--dataset'], ['--report','result.csv'], ['--save-images','images'], ['--faces-only'],

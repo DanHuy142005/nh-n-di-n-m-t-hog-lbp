@@ -1,4 +1,4 @@
-"""Local LBP/HOG face detection with mask/glasses support for webcam and video."""
+"""Local HOG face detection with mask/glasses support for webcam and video."""
 import argparse
 from concurrent.futures import Future
 import math
@@ -41,7 +41,7 @@ def finite_float(value):
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--source", default="0")
-    parser.add_argument("--method", choices=("lbp", "hog"), default="lbp")
+    parser.add_argument("--method", choices=("hog",), default="hog")
     parser.add_argument("--classifier", choices=("svm", "knn"), default="svm",
                         help="Accessory classifier from the experiment bundle (default: svm)")
     parser.add_argument("--resize-width", type=nonnegative, default=640)
@@ -53,14 +53,13 @@ def parse_args(argv=None):
     parser.add_argument("--hog-threshold", type=finite_float, default=.15,
                         help="Minimum native HOG score (higher reduces weak detections)")
     parser.add_argument("--frontal-only",action="store_true",
-                        help="Disable extra LBP profile and rotated-face scans")
+                        help="Disable extra profile and rotated-face scans")
     parser.add_argument('--video-detect-width',type=nonnegative,default=960,
                         help='Independent video detection width; 0 keeps native resolution')
     parser.add_argument('--redetect-interval',type=finite_float,default=.6,
                         help='Video full-frame reacquisition interval in seconds')
     parser.add_argument("--output", type=Path)
     parser.add_argument("--report-dir", type=Path, help="Write a video analysis session to an empty directory")
-    parser.add_argument("--compare", action="store_true", help="Analyze the same video independently with HOG and LBP")
     parser.add_argument("--face-crops", action="store_true", help="Save the first face crop for each track")
     parser.add_argument("--blur", action="store_true", help="Blur detected faces in the exported analysis video")
     parser.add_argument("--headless", action="store_true", help="Process without opening an OpenCV window")
@@ -68,8 +67,8 @@ def parse_args(argv=None):
     args = parser.parse_args(argv)
     if args.redetect_interval <= 0:
         parser.error('--redetect-interval must be > 0')
-    if (args.compare or args.face_crops or args.blur) and args.report_dir is None:
-        parser.error('--compare, --face-crops and --blur require --report-dir')
+    if (args.face_crops or args.blur) and args.report_dir is None:
+        parser.error('--face-crops and --blur require --report-dir')
     if args.report_dir is not None and (args.source.isdecimal() or args.output is not None):
         parser.error('--report-dir requires a video file and writes its own MP4 output')
     return args
@@ -88,8 +87,7 @@ def run_analysis(args):
     from threading import Event
     try:
         from video_analysis import analyze_video
-        methods = ("hog","lbp") if args.compare else (args.method,)
-        result = analyze_video(args.source,args.report_dir,methods,config=detector_config(args),
+        result = analyze_video(args.source,args.report_dir,(args.method,),config=detector_config(args),
                                width=args.resize_width,crops=args.face_crops,blur=args.blur,
                                cancel=Event(),max_frames=args.max_frames,classifier_family=args.classifier)
         print(f"Analysis saved: {result}")
@@ -253,11 +251,7 @@ def run(args, *, frame_sink=None, stop_event=None, fps_sink=None, show_face_deta
         if is_camera or is_video:
             from realtime import WebcamDetector, VideoDetector
             factory = lambda: MaskDetector(args.method,config)
-            if async_stream and is_video and args.method == 'hog':
-                # Dlib's native model loading blocks Python briefly even on
-                # another thread. Complete it before showing the first frame.
-                stream_detector = WebcamDetector(factory(), method=args.method)
-            elif async_stream:
+            if async_stream:
                 stream_detector = WebcamDetector(analyzer_factory=factory,method=args.method,
                                                  keep_first_frame=is_video)
             else:

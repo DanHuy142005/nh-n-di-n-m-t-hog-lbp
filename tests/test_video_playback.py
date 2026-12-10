@@ -168,7 +168,7 @@ class VideoPlaybackTests(unittest.TestCase):
             for _ in range(12): writer.write(frame)
             writer.release()
             paths.close()
-            result = FaceResult((120,85,230,220),(),'Mask','Unknown','LBP')
+            result = FaceResult((120,85,230,220),(),'Mask','Unknown','HOG')
             class Detector:
                 def __init__(self,*args,**kwargs): pass
                 def detect(self,frame): return [result]
@@ -191,9 +191,7 @@ class VideoPlaybackTests(unittest.TestCase):
                 self.assertEqual(len(frames),12)
                 # Face annotation survives at the first and last output frames.
                 for image in (frames[0],frames[-1]):
-                    # LBP displays a 135px upright square centred on this
-                    # 110x135px head; its left edge is x=108.
-                    pixel = image[130,108].astype(int)
+                    pixel = image[130,120].astype(int)
                     self.assertGreater(pixel[1],pixel[0]+50)
                     self.assertGreater(pixel[2],pixel[1]+50)
             finally:

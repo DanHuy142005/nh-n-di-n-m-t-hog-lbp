@@ -25,7 +25,8 @@ INK = "#ecf4f1"
 MUTED = "#9eaeae"
 ACCENT = "#84e2bc"
 METRIC_TITLES = ("Số mặt trong frame", "FPS xử lý trung bình", "ms/frame")
-METHOD_TITLES = {"lbp": "LBP", "hog": "HOG (Dlib)"}
+STUDIO_METHOD = "hog"
+METHOD_TITLES = {STUDIO_METHOD: "HOG (Dlib)"}
 VIDEO_FIELDS = (
     ("format", "Định dạng"),
     ("resolution", "Độ phân giải"),
@@ -97,7 +98,6 @@ class VideoStudio:
     def __init__(self, root, preview):
         self.root, self.preview = root, preview
         self.source = tk.StringVar(master=root, value="0")
-        self.method = tk.StringVar(master=root, value="lbp")
         self.blur = tk.BooleanVar(master=root, value=False)
         self.knn_debug = tk.BooleanVar(master=root, value=False)
         self.notice = tk.StringVar(master=root, value="Chọn video để phân tích hoặc mở webcam để xem trực tiếp.")
@@ -185,12 +185,7 @@ class VideoStudio:
         self.tools_panel.grid(row=0, column=0, sticky="nsew")
         ttk.Label(self.tools_panel, text="Phương pháp", style="Card.TLabel",
                   font=("Segoe UI Semibold", 15)).pack(anchor="w", pady=(0, 9))
-        methods = ttk.Frame(self.tools_panel, style="Card.TFrame")
-        methods.pack(fill="x", pady=(0, 12))
-        for method, title in METHOD_TITLES.items():
-            selector = ttk.Radiobutton(methods, text=title, value=method, variable=self.method)
-            selector.pack(side="left", padx=(0, 8))
-            self.actions.append(selector)
+        ttk.Label(self.tools_panel, text=METHOD_TITLES[STUDIO_METHOD], style="Card.TLabel").pack(anchor="w", pady=(0, 12))
         ttk.Separator(self.tools_panel).pack(fill="x", pady=(0, 11))
         blur_toggle = ttk.Checkbutton(self.tools_panel, text="Làm mờ mặt trong MP4", variable=self.blur)
         blur_toggle.pack(anchor="w", pady=(0, 9))
@@ -198,9 +193,8 @@ class VideoStudio:
         debug_toggle = ttk.Checkbutton(self.tools_panel, text="Debug Classification", variable=self.knn_debug)
         debug_toggle.pack(anchor="w", pady=(0, 9))
         self.actions.append(debug_toggle)
-        self._button(self.tools_panel, "Lưu video kết quả…", lambda: self.start(False),
+        self._button(self.tools_panel, "Lưu video kết quả…", self.start,
                      primary=True).pack(fill="x", pady=(0, 5))
-        self._button(self.tools_panel, "So sánh HOG/LBP…", lambda: self.start(True)).pack(fill="x", pady=(0, 5))
         self.stop_button = ttk.Button(self.tools_panel, text="Dừng phân tích", command=self.cancel.set,
                                       state="disabled")
         self.stop_button.pack(fill="x")
@@ -212,7 +206,7 @@ class VideoStudio:
         self.video_grid = ttk.Frame(stage, style="Card.TFrame")
         self.video_grid.grid(row=0, column=0, sticky="nsew")
         self.surfaces = {}
-        self._surfaces(("lbp",))
+        self._surfaces((STUDIO_METHOD,))
 
         transport = ttk.Frame(stage, style="Card.TFrame")
         transport.grid(row=1, column=0, sticky="ew", pady=(5, 0))
@@ -318,7 +312,7 @@ class VideoStudio:
         self.source.set(value)
         self._close_playback()
         self._close_knn_debug()
-        method = self.method.get()
+        method = STUDIO_METHOD
         self._surfaces((method,))
         try:
             path = Path(value)
@@ -342,7 +336,7 @@ class VideoStudio:
             self._close_playback()
             self.notice.set(str(exc))
 
-    def start(self, compare):
+    def start(self):
         source = Path(self.source.get().strip()).expanduser()
         if not source.is_file() or source.suffix.lower() in IMAGE_EXTENSIONS:
             messagebox.showerror("Nguồn phân tích", "Chọn một file video trước.", parent=self.root)
@@ -357,9 +351,9 @@ class VideoStudio:
             messagebox.showerror("Thư mục kết quả", str(exc), parent=self.root)
             return
         self._close_playback()
-        methods = ("hog", "lbp") if compare else (self.method.get(),)
+        methods = (STUDIO_METHOD,)
         self._surfaces(methods)
-        self.video_fields["method"].set(" / ".join(METHOD_TITLES[method] for method in methods))
+        self.video_fields["method"].set(METHOD_TITLES[STUDIO_METHOD])
         self.video_fields["processed"].set("0")
         self._read_video_info(source)
         blur = self.blur.get()
@@ -389,7 +383,7 @@ class VideoStudio:
         self._start_job(work, "Đang mở video…", "Dừng phân tích")
 
     def start_preview(self):
-        source, method = self.source.get().strip(), self.method.get()
+        source, method = self.source.get().strip(), STUDIO_METHOD
         camera = source.isascii() and source.isdecimal()
         path = Path(source).expanduser()
         video = path.is_file() and path.suffix.lower() not in IMAGE_EXTENSIONS

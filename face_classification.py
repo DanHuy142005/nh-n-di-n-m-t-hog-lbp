@@ -516,7 +516,9 @@ class VideoFaceLabels:
                 sampled_at, future = self.pending
                 self.pending = None
                 predictions = future.result()
-                if 0 <= now - sampled_at <= TRACK_GAP:
+                # A slow batch can finish after the next scan. Only tracks
+                # that still match a usable face can receive its result.
+                if now >= sampled_at:
                     self._update_votes(predictions, usable, sampled_at, debug_samples)
             if self.pending is None:
                 due = [(track, crop) for track, crop in usable.items()

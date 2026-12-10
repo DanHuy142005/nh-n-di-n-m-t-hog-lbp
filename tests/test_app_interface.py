@@ -45,13 +45,13 @@ class AppInterfaceTests(unittest.TestCase):
                              {'Làm mờ mặt trong MP4','Debug Classification'})
             buttons=[w for w in widgets if isinstance(w,ttk.Button)]
             captions = {str(w.cget('text')) for w in buttons}
-            self.assertTrue({'Chọn file','Bắt đầu','Thoát','Lưu video kết quả…','So sánh HOG/LBP…'} <= captions)
-            self.assertTrue({'Mở lịch sử','Mở CSV / MP4','Chụp frame'}.isdisjoint(captions))
+            self.assertTrue({'Chọn file','Bắt đầu','Thoát','Lưu video kết quả…'} <= captions)
+            self.assertTrue({'Mở lịch sử','Mở CSV / MP4','Chụp frame','So sánh HOG/LBP…'}.isdisjoint(captions))
             labels = {str(w.cget('text')) for w in widgets if isinstance(w,ttk.Label)}
             self.assertTrue({'Phương pháp','Thông tin video','Định dạng','Độ phân giải',
                              'FPS gốc','Thời lượng','Tổng frame','Frame đã xử lý','Thuật toán đang dùng'} <= labels)
-            hog=next(w for w in widgets if isinstance(w,ttk.Radiobutton) and w.cget('value')=='hog')
-            hog.invoke()
+            self.assertIn('HOG (Dlib)', labels)
+            self.assertFalse(any(isinstance(w,ttk.Radiobutton) for w in widgets))
             studio_start = next(w for w in buttons if w.cget('text')=='Bắt đầu')
             studio_start.invoke()
             self.assertTrue(started.wait(1))
@@ -76,7 +76,7 @@ class AppInterfaceTests(unittest.TestCase):
         finally:
             root.destroy()
 
-    def test_comparison_splits_the_video_and_stats_refresh_once_a_second(self):
+    def test_hog_surface_and_stats_refresh_once_a_second(self):
         import tkinter as tk
         from studio import VideoStudio
         try:
@@ -86,28 +86,22 @@ class AppInterfaceTests(unittest.TestCase):
         studio = VideoStudio(root,None)
         try:
             root.update()
-            single_surface = studio.surfaces['lbp']
-            single = single_surface.winfo_width()
+            self.assertEqual(tuple(studio.surfaces), ('hog',))
+            single_surface = studio.surfaces['hog']
             left_panel = studio.tools_panel
             right_panel = studio.info_panel
             self.assertLessEqual(root.winfo_width(),1120)
             self.assertLess(left_panel.winfo_rootx(),single_surface.winfo_rootx())
             self.assertLess(single_surface.winfo_rootx(),right_panel.winfo_rootx())
             self.assertLessEqual(abs(left_panel.winfo_width()-right_panel.winfo_width()),1)
-            studio._surfaces(('hog','lbp'))
-            root.update()
-            left = studio.surfaces['hog']
-            right = studio.surfaces['lbp']
-            self.assertLessEqual(abs(left.winfo_width()-right.winfo_width()),1)
-            self.assertGreaterEqual(left.winfo_width()+right.winfo_width(),single-7)
             self.assertIs(studio.play_button.master,studio.seek.master)
             with patch('studio.time.perf_counter',side_effect=[0.,.3,.7,1.]):
-                studio._show_metrics((2,1),(20.,40.))
-                studio._show_metrics((3,1),(10.,40.))
-                studio._show_metrics((3,2),(10.,40.))
-                self.assertEqual([value.get() for value in studio.metrics],['3 / 2','20.0 / 40.0','50.0 / 25.0'])
-                studio._show_metrics((4,2),(10.,40.))
-                self.assertEqual([value.get() for value in studio.metrics],['4 / 2','10.0 / 40.0','100.0 / 25.0'])
+                studio._show_metrics((2,),(20.,))
+                studio._show_metrics((3,),(10.,))
+                studio._show_metrics((3,),(10.,))
+                self.assertEqual([value.get() for value in studio.metrics],['3','20.0','50.0'])
+                studio._show_metrics((4,),(10.,))
+                self.assertEqual([value.get() for value in studio.metrics],['4','10.0','100.0'])
         finally:
             studio.close()
 
@@ -154,14 +148,14 @@ class AppInterfaceTests(unittest.TestCase):
                 self.assertFalse(studio.watching)
                 studio.seek.set(6)
                 wait_for(lambda:studio.frame==6)
-                self.assertAlmostEqual(float(studio.surfaces['lbp'].frame.mean()),120,delta=3)
+                self.assertAlmostEqual(float(studio.surfaces['hog'].frame.mean()),120,delta=3)
                 studio._finish_seek(0)
                 studio.watching = True
                 studio.deadline = 10.
                 with patch('studio.time.perf_counter',return_value=10.26):
                     studio._tick()
                 self.assertEqual(studio.frame,4)
-                self.assertAlmostEqual(float(studio.surfaces['lbp'].frame.mean()),80,delta=3)
+                self.assertAlmostEqual(float(studio.surfaces['hog'].frame.mean()),80,delta=3)
                 preview.assert_not_called()
             finally:
                 studio.close()
@@ -215,46 +209,34 @@ class AppInterfaceTests(unittest.TestCase):
             finally:
                 writer.release()
             studio.source.set(str(source))
-            classifiers = {
-                method: Mock(method=method.upper(), family="SVM", preprocess={},
-                             predict=Mock(return_value=[(SVMDecision(1, .5), SVMDecision(mask, .5 if mask else -.5))]))
-                for method, mask in (("hog", 1), ("lbp", 0))
-            }
+            classifier = Mock(method="HOG", family="SVM", preprocess={},
+                              predict=Mock(return_value=[(SVMDecision(1, .5), SVMDecision(1, .5))]))
             inputs = {"glasses": np.zeros((48, 96), np.uint8), "mask": np.zeros((64, 96), np.uint8)}
-            for compare in (False, True):
-                with self.subTest(compare=compare):
-                    output = folder / str(compare)
-                    output.mkdir()
-                    with patch('studio.filedialog.askdirectory', return_value=str(output)), \
-                         patch('video_analysis.VideoDetector', FixedDetector), \
-                         patch('video_analysis.load_face_classifier', side_effect=lambda method, _: classifiers[method]) as load, \
-                         patch('face_classification.preprocess_rois', return_value=inputs), \
-                         patch('cv2.putText', wraps=cv2.putText) as put_text, \
-                         patch('video_analysis.sqlite3.connect', side_effect=AssertionError('Unexpected database')), \
-                         patch('studio.messagebox.showerror') as showerror:
-                        studio.start(compare)
-                        wait_for(lambda: studio.job is None)
-                        showerror.assert_not_called()
-                    self.assertEqual([call.args[0] for call in load.call_args_list],
-                                     ['hog', 'lbp'] if compare else ['lbp'])
-                    self.assertTrue(all(call.args[1] == "svm" for call in load.call_args_list))
-                    labels = {call.args[1] for call in put_text.call_args_list if call.args[4] == .55}
-                    expected = {"Glasses", "Mask + Glasses"} if compare else {"Glasses"}
-                    self.assertTrue(expected <= labels)
-                    self.assertEqual(list(studio.knn_debug_surfaces), ['hog', 'lbp'] if compare else ['lbp'])
-                    self.assertTrue(all(surface.frame is not None for surface in studio.knn_debug_surfaces.values()))
-                    session, = output.iterdir()
-                    files = {'hog.mp4', 'lbp.mp4'} if compare else {'lbp.mp4'}
-                    self.assertEqual({file.name for file in session.iterdir()}, files)
-                    self.assertEqual(studio.watching, compare)
-                    if studio.watching:
-                        studio.play_pause()
-                    self.assertEqual(studio._frame_count(), 26)
-                    self.assertTrue(all(capture.get(cv2.CAP_PROP_FRAME_COUNT) == 26
-                                        for capture in studio.videos.values()))
-                    studio.seek.set(24)
-                    wait_for(lambda: studio.frame == 24)
-                    self.assertEqual(studio.metrics[0].get(), '1 / 1' if compare else '1')
+            output = folder / 'output'
+            output.mkdir()
+            with patch('studio.filedialog.askdirectory', return_value=str(output)), \
+                 patch('video_analysis.VideoDetector', FixedDetector), \
+                 patch('video_analysis.load_face_classifier', return_value=classifier) as load, \
+                 patch('face_classification.preprocess_rois', return_value=inputs), \
+                 patch('cv2.putText', wraps=cv2.putText) as put_text, \
+                 patch('video_analysis.sqlite3.connect', side_effect=AssertionError('Unexpected database')), \
+                 patch('studio.messagebox.showerror') as showerror:
+                studio.start()
+                wait_for(lambda: studio.job is None)
+                showerror.assert_not_called()
+            load.assert_called_once_with('hog', 'svm')
+            labels = {call.args[1] for call in put_text.call_args_list if call.args[4] == .55}
+            self.assertIn("Mask + Glasses", labels)
+            self.assertEqual(tuple(studio.knn_debug_surfaces), ('hog',))
+            self.assertIsNotNone(studio.knn_debug_surfaces['hog'].frame)
+            session, = output.iterdir()
+            self.assertEqual({file.name for file in session.iterdir()}, {'hog.mp4'})
+            self.assertFalse(studio.watching)
+            self.assertEqual(studio._frame_count(), 26)
+            self.assertEqual(studio.videos['hog'].get(cv2.CAP_PROP_FRAME_COUNT), 26)
+            studio.seek.set(24)
+            wait_for(lambda: studio.frame == 24)
+            self.assertEqual(studio.metrics[0].get(), '1')
 
 
 if __name__ == '__main__':

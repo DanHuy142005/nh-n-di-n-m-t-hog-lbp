@@ -143,7 +143,9 @@ class WebcamStartupTests(unittest.TestCase):
                          patch('cv2.imshow',side_effect=show) as display, \
                          patch('cv2.waitKey',return_value=0),patch('cv2.destroyAllWindows'), \
                          contextlib.redirect_stdout(io.StringIO()):
-                        self.assertEqual(run(parse_args(['--method',method,'--max-frames','1'])),0)
+                        args = parse_args(['--max-frames','1'])
+                        args.method = method  # Exercise the retained detector through the Python API.
+                        self.assertEqual(run(args),0)
                     display.assert_called_once()
                     capture.read.assert_not_called()
                     capture.release.assert_called_once()

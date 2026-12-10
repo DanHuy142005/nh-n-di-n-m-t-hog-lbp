@@ -130,6 +130,22 @@ class FaceClassificationTests(unittest.TestCase):
             labels.pending[1].set_result(predict(batch))
             self.assertEqual(labels.labels(saved, [second], .20), ["Mask"])
 
+    @patch("face_classification.preprocess_rois", side_effect=model_inputs)
+    def test_live_prediction_reaches_the_same_continuously_visible_track_after_a_slow_batch(self, _prepare):
+        first, following = Future(), Future()
+        worker = Mock(submit=Mock(side_effect=[first, following]))
+        classifier = classifier_mock(return_value=[vote(0, 1)])
+        frame = textured_frame(96, 96)
+        faces = [face((0, 0, 96, 96))]
+        with patch("face_classification.ThreadPoolExecutor", return_value=worker):
+            labeler = VideoFaceLabels(classifier, async_predictions=True)
+            self.addCleanup(labeler.close)
+            self.assertEqual(labeler.labels(frame, faces, 0.), [None])
+            predict, batch = worker.submit.call_args.args
+            self.assertEqual(labeler.labels(frame, faces, .40), [None])
+            first.set_result(predict(batch))
+            self.assertEqual(labeler.labels(frame, faces, .85), ["Mask"])
+
     def test_embedded_webcam_overlay_defaults_to_svm(self):
         for method, label, bits in (("hog", "Mask + Glasses", (1, 1)), ("lbp", "Mask", (0, 1))):
             with self.subTest(method=method):
@@ -168,8 +184,8 @@ class FaceClassificationTests(unittest.TestCase):
                     patch("cv2.putText", wraps=cv2.putText) as put_text,
                     contextlib.redirect_stdout(io.StringIO()),
                 ):
-                    args = parse_args(["--source", "0", "--method", method, "--resize-width", "320",
-                                       "--max-frames", "4"])
+                    args = parse_args(["--source", "0", "--resize-width", "320", "--max-frames", "4"])
+                    args.method = method  # Exercise the retained detector through the Python API.
                     self.assertEqual(run(args, frame_sink=output), 0)
                 load.assert_called_once_with(method, "svm")
                 labels = [call.args[1] for call in put_text.call_args_list]
