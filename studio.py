@@ -26,7 +26,7 @@ MUTED = "#9eaeae"
 ACCENT = "#84e2bc"
 METRIC_TITLES = ("Số mặt trong frame", "FPS xử lý trung bình", "ms/frame")
 STUDIO_METHOD = "hog"
-METHOD_TITLES = {STUDIO_METHOD: "HOG (Dlib)"}
+METHOD_TITLES = {STUDIO_METHOD: "HOG"}
 VIDEO_FIELDS = (
     ("format", "Định dạng"),
     ("resolution", "Độ phân giải"),
@@ -190,9 +190,6 @@ class VideoStudio:
         blur_toggle = ttk.Checkbutton(self.tools_panel, text="Làm mờ mặt trong MP4", variable=self.blur)
         blur_toggle.pack(anchor="w", pady=(0, 9))
         self.actions.append(blur_toggle)
-        debug_toggle = ttk.Checkbutton(self.tools_panel, text="Debug Classification", variable=self.knn_debug)
-        debug_toggle.pack(anchor="w", pady=(0, 9))
-        self.actions.append(debug_toggle)
         self._button(self.tools_panel, "Lưu video kết quả…", self.start,
                      primary=True).pack(fill="x", pady=(0, 5))
         self.stop_button = ttk.Button(self.tools_panel, text="Dừng phân tích", command=self.cancel.set,

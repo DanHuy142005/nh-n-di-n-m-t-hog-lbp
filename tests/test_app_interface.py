@@ -42,7 +42,7 @@ class AppInterfaceTests(unittest.TestCase):
         def inspect():
             widgets=descendants(root)
             self.assertEqual({str(w.cget('text')) for w in widgets if isinstance(w,ttk.Checkbutton)},
-                             {'Làm mờ mặt trong MP4','Debug Classification'})
+                             {'Làm mờ mặt trong MP4'})
             buttons=[w for w in widgets if isinstance(w,ttk.Button)]
             captions = {str(w.cget('text')) for w in buttons}
             self.assertTrue({'Chọn file','Bắt đầu','Thoát','Lưu video kết quả…'} <= captions)
@@ -50,7 +50,8 @@ class AppInterfaceTests(unittest.TestCase):
             labels = {str(w.cget('text')) for w in widgets if isinstance(w,ttk.Label)}
             self.assertTrue({'Phương pháp','Thông tin video','Định dạng','Độ phân giải',
                              'FPS gốc','Thời lượng','Tổng frame','Frame đã xử lý','Thuật toán đang dùng'} <= labels)
-            self.assertIn('HOG (Dlib)', labels)
+            self.assertIn('HOG', labels)
+            self.assertNotIn('HOG (Dlib)', labels)
             self.assertFalse(any(isinstance(w,ttk.Radiobutton) for w in widgets))
             studio_start = next(w for w in buttons if w.cget('text')=='Bắt đầu')
             studio_start.invoke()
@@ -61,7 +62,7 @@ class AppInterfaceTests(unittest.TestCase):
                 time.sleep(.005)
             values = {root.getvar(w.cget('textvariable')) for w in descendants(root)
                       if isinstance(w,(tk.Label,ttk.Label)) and w.cget('textvariable')}
-            self.assertTrue({'Webcam','96 × 72','HOG (Dlib)','2','1','20.0','50.0'} <= values)
+            self.assertTrue({'Webcam','96 × 72','HOG','2','1','20.0','50.0'} <= values)
         try:
             with patch('tkinter.Tk',return_value=root), \
                  patch.object(root,'mainloop',side_effect=inspect), \

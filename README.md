@@ -4,8 +4,6 @@ Face Studio dùng HOG (Dlib) để tìm vị trí khuôn mặt trong ảnh, vide
 
 Face Studio mặc định dùng hai model HOG-SVM trong `models/experiment/face_knn_svm_experiment.joblib` để dự đoán kính và khẩu trang riêng rồi ghép thành **Normal**, **Glasses**, **Mask** hoặc **Mask + Glasses**. Chương trình cắt mặt từ frame gốc và xử lý hai vùng như trong `Face_Classification_KNN_SVM_Experiment.ipynb`. Sau lần dự đoán đầu, mỗi thuộc tính chỉ đổi khi có ít nhất ba phiếu đồng ý trong năm lần lấy mẫu gần nhất của cùng khuôn mặt. Mặt nhỏ, mờ hoặc bị cắt nhiều chỉ hiện viền. Để chạy HOG-KNN đối chứng, dùng `python main.py --source ... --classifier knn`.
 
-Để kiểm tra dự đoán, bật **Debug Classification** trước khi chạy video hoặc webcam. Cửa sổ riêng hiển thị ảnh mặt nguồn, hai vùng đưa vào model, điểm quyết định SVM (`decision_function`) cho từng thuộc tính và nhãn sau biểu quyết. Điểm dương nghiêng về có, điểm âm nghiêng về không.
-
 ## Dàn ý PowerPoint
 
 | Slide | Tiêu đề | Nội dung đưa lên slide |
@@ -64,7 +62,7 @@ Khi phát video, chương trình theo dõi sự dịch chuyển của các đi�
 
 | Vùng giao diện | Nội dung |
 | --- | --- |
-| Bên trái | Xem phương pháp HOG (Dlib), bật làm mờ mặt trong MP4, mở Debug Classification hoặc lưu video. |
+| Bên trái | Xem phương pháp HOG, bật làm mờ mặt trong MP4 hoặc lưu video. |
 | Ở giữa | Xem webcam hoặc video. Với video gốc và video kết quả, có thể phát, tạm dừng và kéo thanh tua. |
 | Bên phải | Xem định dạng, độ phân giải, FPS gốc, thời lượng, tổng số frame, số frame đã xử lý và thuật toán. |
 | Dưới video | Xem số mặt của frame hiện tại, FPS xử lý trung bình và mili giây xử lý mỗi frame. FPS xử lý và ms/frame cập nhật mỗi giây trong lúc xử lý. |
